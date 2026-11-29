@@ -18,6 +18,7 @@ class SAM(Optimizer):
     epochs: int = 3
     batch_size: int = 256
     max_gradient_work: int | None = None
+    gradient_tolerance: float | None = None
 
     def __post_init__(self):
         if not np.isfinite(self.learning_rate) or self.learning_rate <= 0:
@@ -26,6 +27,8 @@ class SAM(Optimizer):
             raise ValueError("Expected a finite, nonnegative radius")
         if isinstance(self.epochs, bool) or not isinstance(self.epochs, (int, np.integer)):
             raise ValueError("Expected an integer epoch count")
+        if self.gradient_tolerance is not None and (not np.isfinite(self.gradient_tolerance) or self.gradient_tolerance <= 0):
+            raise ValueError("Expected positive finite gradient tolerance")
         if self.batch_size < 1 or (self.max_gradient_work is not None and self.max_gradient_work < 1):
             raise ValueError("Batch size and work budget must be positive")
         if self.epochs < 1:
@@ -78,3 +81,11 @@ class SAM(Optimizer):
                 updates += 1
                 examples_seen += len(batch)
                 yield TrainingState(params, updates, examples_seen / len(triplets))
+            if self.gradient_tolerance is not None:
+                if self.max_gradient_work is not None and objective.gradient_work + len(triplets) > self.max_gradient_work:
+                    return
+                _, gradient = objective.loss_and_grad(params, triplets)
+                norm = float(np.sqrt(sum(np.vdot(a, a) for a in vars(gradient).values())))
+                yield TrainingState(params, updates, examples_seen / len(triplets), {"full_gradient_norm": norm})
+                if norm <= self.gradient_tolerance:
+                    return
