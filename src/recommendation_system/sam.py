@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .model import Parameters
-from .optimizer import CountedObjective, Optimizer, TrainingState, shuffled_batches
+from .optimizer import CountedObjective, Optimizer, TrainingState
 
 
 @dataclass
@@ -16,6 +16,8 @@ class SAM(Optimizer):
     learning_rate: float = 0.1
     radius: float = 0.05
     epochs: int = 3
+    batch_size: int = 256
+    max_gradient_work: int | None = None
 
     def __post_init__(self):
         if not np.isfinite(self.learning_rate) or self.learning_rate <= 0:
@@ -24,6 +26,8 @@ class SAM(Optimizer):
             raise ValueError("Expected a finite, nonnegative radius")
         if isinstance(self.epochs, bool) or not isinstance(self.epochs, (int, np.integer)):
             raise ValueError("Expected an integer epoch count")
+        if self.batch_size < 1 or (self.max_gradient_work is not None and self.max_gradient_work < 1):
+            raise ValueError("Batch size and work budget must be positive")
         if self.epochs < 1:
             raise ValueError("Expected at least one epoch")
 
@@ -59,10 +63,17 @@ class SAM(Optimizer):
         triplets: np.ndarray,
         shuffle_rng: np.random.Generator,
     ) -> Iterator[TrainingState]:
+        if len(triplets) == 0:
+            raise ValueError("Training triplets must not be empty")
         params = initial
         updates = examples_seen = 0
         for _ in range(self.epochs):
-            for batch in shuffled_batches(triplets, shuffle_rng):
+            order = shuffle_rng.permutation(len(triplets))
+            for start in range(0, len(order), self.batch_size):
+                batch = triplets[order[start:start + self.batch_size]]
+                cost = len(batch) * (2 if self.radius > 0 else 1)
+                if self.max_gradient_work is not None and objective.gradient_work + cost > self.max_gradient_work:
+                    return
                 params = self._step(objective, params, batch)
                 updates += 1
                 examples_seen += len(batch)
