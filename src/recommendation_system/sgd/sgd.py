@@ -86,6 +86,7 @@ class SGD(Optimizer):
             for start in range(offset, len(order), self.batch_size):
                 batch = triplets[order[start:start + self.batch_size]]
                 if objective.gradient_work + len(batch) > self.max_gradient_work:
+                    self.resume_state = None
                     return
                 batch_loss, gradient = objective.loss_and_grad(params, batch)
                 processed += len(batch)
@@ -130,6 +131,7 @@ class SGD(Optimizer):
             offset = 0
             if self.gradient_tolerance is not None:
                 if objective.gradient_work + len(triplets) > self.max_gradient_work:
+                    self.resume_state = None
                     return
                 _, full_gradient = objective.loss_and_grad(params, triplets)
                 norm = float(np.sqrt(sum(np.vdot(a, a) for a in vars(full_gradient).values())))
@@ -137,3 +139,6 @@ class SGD(Optimizer):
                 yield TrainingState(params, updates, processed / len(triplets), {"full_gradient_norm": norm})
                 if norm <= self.gradient_tolerance:
                     return
+        # A fully exhausted training iterator must not implicitly resume.
+        # Interrupted iterators still retain their most recent checkpoint.
+        self.resume_state = None
