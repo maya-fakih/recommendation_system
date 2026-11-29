@@ -28,6 +28,11 @@ class CountedObjective:
     def __init__(self, objective: PairwiseObjective):
         self._objective = objective
         self.gradient_work = 0
+        self.function_evaluations = 0
+        self.hessian_evaluations = 0
+        self.hessian_vector_products = 0
+        self.hessian_triplet_work = 0
+        self.hvp_triplet_work = 0
 
     def loss(self, params: Parameters, triplets: np.ndarray) -> float:
         loss = self._objective.loss(params, triplets)
