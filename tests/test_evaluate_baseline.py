@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from recommendation_system.data import Dataset
-from recommendation_system.evaluate_baseline import evaluate_random, main
+from recommendation_system.evaluation import evaluate_random, baseline_main as main
 
 
 class EvaluateBaselineTests(unittest.TestCase):
@@ -35,13 +35,13 @@ class EvaluateBaselineTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("sys.argv", ["evaluate_baseline", *args]),
-            patch("recommendation_system.evaluate_baseline.load_data", return_value=self.data),
-            patch("recommendation_system.evaluate_baseline.load_product_titles",
+            patch("recommendation_system.evaluation.load_data", return_value=self.data),
+            patch("recommendation_system.evaluation.load_product_titles",
                   return_value={0: "Zero", 1: "One", 2: "Two", 3: "Cold"}),
-            patch("recommendation_system.evaluate_baseline.save_results") as save_results,
-            patch("recommendation_system.evaluate_baseline.random_stability_analysis",
+            patch("recommendation_system.evaluation.save_results") as save_results,
+            patch("recommendation_system.evaluation.random_stability_analysis",
                   return_value=[evaluate_random(self.data, repetitions=3)]),
-            patch("recommendation_system.evaluate_baseline.RESULTS_DIR", self.results_dir),
+            patch("recommendation_system.evaluation.RESULTS_DIR", self.results_dir),
             contextlib.redirect_stdout(output),
         ):
             main()

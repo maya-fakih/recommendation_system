@@ -23,11 +23,11 @@ class TestConfigurations(unittest.TestCase):
         self.assertEqual(REGULARIZATION_SEED, 616)
 
     def test_number_of_pairs(self):
-        self.assertEqual(len(REGULARIZATION_PAIRS), 9)
+        self.assertEqual(len(REGULARIZATION_PAIRS), 49)
 
     def test_unique_pairs(self):
         self.assertEqual(
-            len(set(REGULARIZATION_PAIRS)), 9
+            len(set(REGULARIZATION_PAIRS)), 49
         )
 
     def test_positive_regularization(self):

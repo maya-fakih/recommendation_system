@@ -1,25 +1,231 @@
-
-"""Train SALR using the shared experiment runner."""
-
+"""Train SALR or BCD using the shared experiment runner."""
 import argparse
 from dataclasses import asdict
 from pathlib import Path
 
-from recommendation_system.data import Dataset, load_data
-from recommendation_system.experiments import (
-    EarlyStopping,
-    RunResult,
-    run,
+from .data import Dataset, load_data
+from .experiments import EarlyStopping, RunResult, run
+from .model import HybridMatrixFactorization
+from .objective import PairwiseObjective
+from .optimizers.BCD.block_coordinate_descent import (
+    BlockCoordinateDescent, gradient_descent_optimizer, armijo_gradient_descent_optimizer,
 )
-from recommendation_system.model import HybridMatrixFactorization
-from recommendation_system.objective import PairwiseObjective
-from recommendation_system.optimizers.SALR import SALR
-from recommendation_system.persistence import (
-    create_execution,
-    save_run,
-)
+from .optimizers.newton import newton
+from .optimizers.SALR import SALR
+from .persistence import create_execution, save_run
+
+
+def configure_bcd(solver):
+
+    if solver == "gd":
+
+        inner_optimizer = gradient_descent_optimizer
+
+        p_settings = {
+            "learning_rate": 10.0,
+            "tolerance": 1e-5,
+            "max_iterations": 3,
+        }
+
+        qwb_settings = p_settings.copy()
+
+    elif solver == "armijo":
+
+        inner_optimizer = armijo_gradient_descent_optimizer
+
+        p_settings = {
+            "alpha_0": 100.0,
+            "c": 1e-4,
+            "beta": 0.5,
+            "tolerance": 1e-5,
+            "max_iterations": 3,
+        }
+
+        qwb_settings = p_settings.copy()
+
+    elif solver == "newton":
+
+        inner_optimizer = newton
+
+        p_settings = {
+            "alpha_0": 1.0,
+            "c": 1e-4,
+            "beta": 0.5,
+            "tolerance": 1e-5,
+            "max_iterations": 3,
+        }
+
+        qwb_settings = {
+            **p_settings,
+            "cg_tolerance": 1e-3,
+            "max_cg_iterations": 50,
+        }
+
+    else:
+        raise ValueError(f"Unknown solver: {solver}")
+
+    return BlockCoordinateDescent(
+        p_optimizer=inner_optimizer,
+        qwb_optimizer=inner_optimizer,
+        max_sweeps=20,
+        p_optimizer_settings=p_settings,
+        qwb_optimizer_settings=qwb_settings,
+    )
+
+
+def train_bcd(solver, data, seed=616):
+
+    print("\n" + "=" * 60)
+    print(f"Training BCD-{solver.upper()}")
+    print("=" * 60)
+
+    # Construct the model
+    model = HybridMatrixFactorization(
+        Z=data.Z,
+        q_index=data.q_index,
+    )
+
+    # Define the objective
+    objective = PairwiseObjective(
+        model=model,
+        lambda_f=0.001,
+        lambda_w=0.001,
+    )
+
+    # Configure the selected optimizer
+    optimizer = configure_bcd(solver)
+
+    print("P block settings:", optimizer.p_optimizer_settings)
+    print("QWB block settings:", optimizer.qwb_optimizer_settings)
+
+    # Train the model
+    result = run(
+        optimizer=optimizer,
+        objective=objective,
+        data=data,
+        seed=seed,
+        work_interval=len(data.train_triplets),
+        max_gradient_work=200 * len(data.train_triplets),
+    )
+
+    output_dir = Path("results/bcd_demo") / solver
+    settings = {
+        "lambda_f": 0.001, "lambda_w": 0.001,
+        "work_interval": len(data.train_triplets),
+        "max_gradient_work": 200 * len(data.train_triplets),
+    }
+    execution = create_execution(
+        output_dir, "train_bcd", {"solver": solver, "seed": seed, **settings}
+    )
+    save_run(execution, "bcd", seed, optimizer, result, settings)
+    print(f"\nResults saved to: {execution}")
+
+    # Check whether training succeeded
+    if result.failure is not None:
+        print(f"Training failed: {result.failure}")
+        return None
+
+    if result.selected_params is None or result.selected is None:
+        print("No valid checkpoint was selected")
+        return None
+
+    # Retrieve the selected model
+    best = result.selected
+
+    # Display training results
+    print("\nTraining completed")
+    print("Stopping reason:", result.stopping_reason)
+    print("Gradient work:", result.gradient_work)
+    print("Completed sweeps:", result.completed_sweeps)
+    print("Accepted block updates:", result.accepted_block_updates)
+    print("Training time:", result.training_seconds)
+    print("Elapsed time:", result.elapsed_seconds)
+
+    # Second-order computational cost
+    if solver == "newton":
+        print("Hessian evaluations:", result.hessian_evaluations)
+        print("Hessian-vector products:", result.hessian_vector_products)
+
+    # Selected checkpoint
+    print("\nSelected checkpoint:")
+    print("Gradient work:", best.gradient_work)
+    print("Training loss:", best.train_loss)
+    print("Validation loss:", best.validation_loss)
+    print("Penalty:", best.penalty)
+    print("NDCG@10:", best.validation.ndcg_at_10)
+    print("Recall@10:", best.validation.recall_at_10)
+
+    return result
+
+
+def bcd_training_main(argv=None):
+
+    parser = argparse.ArgumentParser(
+        description="Train BCD using different inner optimizers"
+    )
+
+    parser.add_argument(
+        "--solver",
+        choices=["gd", "armijo", "newton", "all"],
+        default="armijo",
+        help="Select the BCD inner optimizer",
+    )
+
+    args = parser.parse_args(argv)
+
+    # Load datasets only once
+    data = load_data("data")
+
+    # Determine which solvers to execute
+    if args.solver == "all":
+        solvers = ["gd", "armijo", "newton"]
+    else:
+        solvers = [args.solver]
+
+    results = {}
+
+    # Train each model independently
+    for solver in solvers:
+        results[solver] = train_bcd(
+            solver=solver,
+            data=data,
+            seed=616,
+        )
+
+    # Display comparison
+    print("\n" + "=" * 80)
+    print("BCD SOLVER COMPARISON")
+    print("=" * 80)
+
+    print(
+        f"{'Solver':<12}"
+        f"{'NDCG@10':>12}"
+        f"{'Recall@10':>12}"
+        f"{'Val loss':>12}"
+        f"{'Work':>14}"
+        f"{'Time (s)':>12}"
+    )
+
+    for solver, result in results.items():
+
+        if result is None:
+            print(f"{solver:<12} FAILED")
+            continue
+
+        best = result.selected
+
+        print(
+            f"{solver:<12}"
+            f"{best.validation.ndcg_at_10:>12.6f}"
+            f"{best.validation.recall_at_10:>12.6f}"
+            f"{best.validation_loss:>12.6f}"
+            f"{result.gradient_work:>14d}"
+            f"{result.training_seconds:>12.3f}"
+        )
+
 
 RESULTS_DIR = Path("results") / "salr_demo"
+
 
 def train_salr(
     data: Dataset,
@@ -145,7 +351,8 @@ def train_salr(
 
     return result
 
-def main() -> int:
+
+def salr_training_main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(
         description="Run SALR training."
@@ -255,7 +462,7 @@ def main() -> int:
         help="Run one epoch to verify the training pipeline.",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.smoke_test:
 
@@ -310,6 +517,23 @@ def main() -> int:
     return 0 if success else 1
 
 
-if __name__ == "__main__":
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Train a selected optimizer.", add_help=False)
+    parser.add_argument("-h", "--help", action="store_true")
+    parser.add_argument("--optimizer", type=str.upper, choices=("SALR", "BCD"))
+    args, remaining = parser.parse_known_args(argv)
+    if args.help:
+        if args.optimizer == "SALR":
+            return salr_training_main(["--help"])
+        if args.optimizer == "BCD":
+            return bcd_training_main(["--help"])
+        parser.print_help()
+        return 0
+    if args.optimizer is None:
+        parser.error("--optimizer is required")
+    return (salr_training_main if args.optimizer == "SALR" else bcd_training_main)(remaining)
+
+
+if __name__ == "__main__":
     raise SystemExit(main())

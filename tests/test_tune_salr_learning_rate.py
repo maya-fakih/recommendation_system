@@ -1,82 +1,68 @@
+"""Tests for the consolidated SALR learning-rate stage."""
+
 import contextlib
 import io
-import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from recommendation_system.tuning import tune_salr_learning_rate as tuner
+from recommendation_system import tune
 
 
-class SALRLearningRateOutputTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.base = Path(temporary.name) / "results" / "salr_lr_pilot"
+class SALRLearningRateTests(unittest.TestCase):
+    def test_learning_rate_grid_preserves_other_settings(self):
+        configurations = tune.learning_rate_configurations()
+        self.assertEqual([config["learning_rate"] for config in configurations],
+                         [0.1, 1.0, 5.0, 10.0, 20.0, 50.0])
+        for config in configurations:
+            self.assertEqual(
+                {key: value for key, value in config.items() if key != "learning_rate"},
+                {key: value for key, value in tune.BASE_CONFIGURATION.items() if key != "learning_rate"},
+            )
 
-    def test_new_and_empty_directories_are_used(self):
-        first = tuner.create_results_directory(self.base)
-        self.assertEqual(first, self.base)
-        self.assertTrue((first / "configurations.json").is_file())
-        second = self.base.with_name("salr_lr_pilot_2")
-        second.mkdir()
-        self.assertEqual(tuner.create_results_directory(self.base), second)
-        self.assertTrue((second / "configurations.json").is_file())
-        self.assertEqual(
-            tuner.create_results_directory(self.base),
-            self.base.with_name("salr_lr_pilot_3"),
-        )
+    def test_nonempty_new_output_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = root / "data"
+            data.mkdir()
+            output = root / "output"
+            output.mkdir()
+            marker = output / "previous.txt"
+            marker.write_text("preserve", encoding="utf-8")
+            with patch.object(tune, "load_data") as load, contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(FileExistsError):
+                    tune.salr_tuning_main(["--data", str(data), "--output", str(output),
+                                           "--stage", "learning-rate", "--provisional"])
+            load.assert_not_called()
+            self.assertEqual(marker.read_text(encoding="utf-8"), "preserve")
 
-    def test_occupied_names_are_preserved_and_next_available_used(self):
-        self.base.mkdir(parents=True)
-        original = self.base / "old_results.txt"
-        original.write_text("keep", encoding="utf-8")
-        second = self.base.with_name("salr_lr_pilot_2")
-        second.write_text("also keep", encoding="utf-8")
-        third = self.base.with_name("salr_lr_pilot_3")
-        third.mkdir()
-        self.assertEqual(tuner.create_results_directory(self.base), third)
-        self.assertEqual(original.read_text(encoding="utf-8"), "keep")
-        self.assertEqual(second.read_text(encoding="utf-8"), "also keep")
-        self.assertTrue((third / "configurations.json").is_file())
-
-    def test_search_and_analysis_use_the_same_numbered_directory(self):
-        self.base.mkdir(parents=True)
-        marker = self.base / "previous.txt"
-        marker.write_text("preserved", encoding="utf-8")
-
-        def summarize(_result, rate):
+    def test_learning_rate_stage_runs_each_configuration_for_three_seeds(self):
+        def summarize(**kwargs):
             return {
-                "learning_rate": rate, "success": True,
-                "validation_ndcg": rate / 10, "validation_recall": 0.5,
-                "validation_loss": 0.7, "selected_gradient_work": 256,
-                "training_seconds": 1.0, "invalid_probes": 0,
+                "configuration_id": tune.configuration_id(kwargs["config"]),
+                **kwargs["config"], "stage": kwargs["stage"], "seed": kwargs["seed"],
+                "success": True, "stopping_reason": "validation_patience",
+                **{key: 1.0 for key in tune.SUMMARY_METRICS},
             }
 
-        with (
-            patch.object(tuner, "RESULTS_DIR", self.base),
-            patch.object(tuner, "LEARNING_RATES", (1.0, 2.0)),
-            patch.object(tuner, "load_data", return_value=object()),
-            patch.object(tuner, "train_salr") as train,
-            patch.object(tuner, "summarize_result", side_effect=summarize),
-            contextlib.redirect_stdout(io.StringIO()) as output,
-        ):
-            status = tuner.main()
-
-        destination = self.base.with_name("salr_lr_pilot_2")
-        self.assertEqual(status, 0)
-        self.assertEqual(marker.read_text(encoding="utf-8"), "preserved")
-        self.assertEqual(
-            [call.kwargs["output_directory"] for call in train.call_args_list],
-            [destination / "lr_1", destination / "lr_2"],
-        )
-        for name in ("configurations.json", "all_runs.csv", "ranked_results.csv",
-                     "best_learning_rate.json"):
-            self.assertTrue((destination / name).is_file(), name)
-        best = json.loads((destination / "best_learning_rate.json").read_text(encoding="utf-8"))
-        self.assertEqual(best["learning_rate"], 2.0)
-        self.assertIn(str(destination), output.getvalue())
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(tune, "train_salr") as train, \
+             patch.object(tune, "summarize_salr_result", side_effect=summarize), \
+             patch.object(tune, "plot_stage"), contextlib.redirect_stdout(io.StringIO()):
+            output = Path(temporary)
+            rows = tune.tune_salr(SimpleNamespace(train_triplets=[1]), .001, .002,
+                                  output, [], stage="learning-rate")
+            self.assertEqual(len(rows), 18)
+            self.assertEqual(train.call_count, 18)
+            self.assertEqual(
+                {(call.kwargs["learning_rate"], call.kwargs["seed"]) for call in train.call_args_list},
+                {(rate, seed) for rate in tune.LEARNING_RATES for seed in tune.SEEDS},
+            )
+            self.assertTrue((output / "all_runs.json").is_file())
+            self.assertTrue((output / "stages" / "01_learning_rate.json").is_file())
+            self.assertFalse((output / "stages" / "02_probe_step_size.json").exists())
 
 
 if __name__ == "__main__":

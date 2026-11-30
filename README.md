@@ -47,7 +47,7 @@ Each run saves a separate `.txt` report in `results/`.
 
 ## Recommendation baselines
 
-Run `python -m recommendation_system.evaluate_baseline` to evaluate popularity,
+Run `python -m recommendation_system.evaluation --mode baseline` to evaluate popularity,
 random and cold-start description-similarity baselines. It displays popularity
 and description recommendations for every customer; use `--user 12` for one.
 Use `--baseline popularity`, `--baseline random`, or `--baseline description`
@@ -76,7 +76,7 @@ sharpness are recorded in the training diagnostics. A negative sharpness
 estimate or zero median is reported as a numerical failure rather than
 silently substituting a learning rate.
 
-Run `python -m recommendation_system.train_salr` to train with seed 616 and the
+Run `python -m recommendation_system.train --optimizer SALR` to train with seed 616 and the
 same regularization, checkpoint interval, and gradient-work budget as the BCD
 demo. Each execution saves its settings, checkpoint history, diagnostics, and
 selected parameters in a separate directory under `results/salr_demo/`. A
@@ -89,58 +89,82 @@ probe status, sharpness and work needed for its learning-rate plot. BCD historie
 record block solves and second-order costs; its gradient work is not an epoch
 count. Existing result formats remain readable and resumable.
 
-After selecting configurations on ordinary validation, generate comparable
-plots from the individual selected histories in a new directory:
-
-```powershell
-python -m recommendation_system.selected_comparison --history "SALR seed 616" <salr-history.json> --history "BCD seed 616" <bcd-checkpoints.csv> --output <new-plot-directory>
-```
-
-Repeat `--history` for each selected method and seed. The plots use shared axes
-and mark selected checkpoints; the SALR plot marks valid and invalid probes.
 For final evaluation only, pass the already selected parameter files without
 retraining (repeat `--model METHOD SEED PATH` for all three seeds of each
 method):
 
 ```powershell
-python -m recommendation_system.evaluate_selected --model SALR 616 <seed-616.npz> --model SALR 617 <seed-617.npz> --model SALR 618 <seed-618.npz> --output <new-evaluation-directory>
+python -m recommendation_system.evaluation --mode selected --model SALR 616 <seed-616.npz> --model SALR 617 <seed-617.npz> --model SALR 618 <seed-618.npz> --output <new-evaluation-directory>
 ```
 
 This explicitly loads test labels and reports ordinary and cold metrics,
 including the appropriate baselines. Do not use its test results for selection.
 
-To inspect cleanup candidates for a **completed**, inactive experiment without
-changing anything, run:
+## Tuning
+
+The unified entry point runs hyperparameter stages for a single optimizer, or
+the common regularization grid. It loads training and validation data only.
+For example:
 
 ```powershell
-python -m recommendation_system.cleanup_results <completed-experiment-directory> --dry-run
+# Start a full SALR search using the official common regularization pair.
+python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --output results\salr_tuning_new
+# Continue the above experiment.
+python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --output results\salr_tuning_new --resume
+
+# Start and continue a BCD search using a provisional pair.
+python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --lambda-f 0.001 --lambda-w 0.002 --output results\bcd_tuning_new
+python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --lambda-f 0.001 --lambda-w 0.002 --output results\bcd_tuning_new --resume
+
+# Resume an individual SALR stage.
+python -m recommendation_system.tune --optimizer SALR --stage probe-frequency --provisional --output results\salr_tuning_provisional --resume
 ```
 
-The report lists each field or file and a plan hash. Never clean an active
-experiment. Cleanup requires explicit approval of that exact unchanged plan:
-`--apply --confirm-completed --approve <plan-hash>`. Historical result fields
-remain intact until an approved cleanup; resuming an old experiment may therefore
-retain legacy columns. For old runs without recorded total tuning wall time,
-the tuning-cost report flags the unavailable earlier time.
+Each `--resume` reads its source without modifying it, then writes a new sibling
+directory named `<source>_resume_<id>`. The command prints its path. To resume
+again, use that new path as `--output`; BCD follows its continuation lineage
+to find older histories and selected parameters. No model arrays are copied.
+The experimental settings, data fingerprints when available, and stage plans
+must match. Never resume an actively changing experiment.
 
-The SALR learning-rate pilot uses `results/salr_lr_pilot/`. If that directory is
-not empty, subsequent runs use numbered directories such as
-`results/salr_lr_pilot_2/`, preserving the previous results.
+SALR stages are `learning-rate`, `probe-step`, `probe-count`,
+`probe-frequency`, `refinement`, and `boundary`. A later individual stage
+reuses its saved plan or requires completed prerequisite stages. Standalone
+`probe-count` uses provisional regularization (0.001, 0.002), learning rate
+20, probe step 0.01, interval 2, and counts 1, 3, 5 for seeds 616–618.
+BCD stages are `coarse`, `refinement`, `boundary`, `asymmetric`, `sensitivity`,
+and `asymmetric-refinement`. Its coarse stage jointly searches solver, step
+size, and inner iterations; later stages require an eligible prior configuration.
 
-Run the standalone probe-count experiment with:
+`--stage regularization --optimizer SALR` (or `BCD`) runs that optimizer's
+grid, and `--resume` continues it. `--optimizer all` requires SGD, SAM, SALR,
+and BCD to be registered and reports an error while SGD or SAM is unavailable.
+The separate regularization analysis labels a pair provisional unless all four
+optimizers are eligible.
 
-```sh
-python -m recommendation_system.tuning.tune_salr --stage probe-count --provisional --resume
-```
+The tuning methodologies intentionally differ: SALR hyperparameter tuning uses
+500 maximum epochs, no fixed gradient budget, and validation patience of 100
+gradient-equivalent passes after a minimum of 200. BCD uses a maximum of 1,000
+sweeps, minimum and patience of 50 passes, and an additional objective
+stabilization rule (20-pass window, tolerance 1e-6). The common regularization
+grid instead uses seed 616 and a budget of 200 gradient-equivalent passes.
+These settings are not interchangeable.
 
-It uses the provisional regularization pair (0.001, 0.002), learning rate 20,
-probe step size 0.01, probe interval 2, and seeds 616, 617, and 618. It compares
-equal ascent/descent counts of 1, 3, and 5, reusing completed runs from the
-existing provisional tuning directory. Omit `--resume` for a new empty
-directory, or specify another directory with `--output`. An incompatible
-saved probe-count plan requires a new output directory.
+To integrate SGD or SAM, register its fresh optimizer factory and serializable
+default regularization settings with `register_optimizer` in
+`tuning.configurations`; define its existing search space in `tune.py`.
+Register an argv-taking hyperparameter strategy with
+`register_hyperparameter_tuner` in `tune.py`. The strategy can use `run_seeds`,
+the shared persistence helpers, and `experiments.run`; it should retain its
+optimizer-specific stopping and resume semantics. No placeholder SGD or SAM
+settings are provided.
 
 ## Block coordinate descent
+
+Run `python -m recommendation_system.train --optimizer BCD` to train the BCD
+demo, and `python -m recommendation_system.evaluation --mode bcd` to evaluate
+its saved models. Use `--solver gd`, `--solver armijo`, or `--solver newton` to
+select a solver.
 
 `BlockCoordinateDescent` alternates between `P` and the joint `Q/W/b` block.
 Pass one inner optimizer callable for each block; for example, Newton uses the
