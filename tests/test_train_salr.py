@@ -231,19 +231,6 @@ class TrainSALRTests(unittest.TestCase):
             )
         )
 
-    def read_report(self, execution):
-        """Read the generated text report."""
-
-        reports = list(
-            execution.glob("training_report_*.txt")
-        )
-
-        self.assertEqual(len(reports), 1)
-
-        return reports[0].read_text(
-            encoding="utf-8"
-        )
-
     # ========================================================
     # Test 1: Successful execution and persistence
     # ========================================================
@@ -255,7 +242,7 @@ class TrainSALRTests(unittest.TestCase):
         self.assertEqual(first["status"], 0)
 
         self.assertIn(
-            "Training completed",
+            "Selected updates:",
             first["output"],
         )
 
@@ -338,15 +325,10 @@ class TrainSALRTests(unittest.TestCase):
                 result.gradient_work,
             )
 
-            self.assertEqual(
-                history["gradient_evaluations"],
-                result.gradient_evaluations,
-            )
-
-            self.assertEqual(
-                history["function_evaluations"],
-                result.function_evaluations,
-            )
+            self.assertNotIn("gradient_evaluations", history)
+            self.assertNotIn("function_evaluations", history)
+            self.assertEqual(history["selected_checkpoint_index"], 1)
+            self.assertEqual(history["selected"]["actual_training_data_passes"], 1.0)
 
     # ========================================================
     # Test 2: Failed execution
@@ -397,18 +379,7 @@ class TrainSALRTests(unittest.TestCase):
             self.reference_result.gradient_work,
         )
 
-        # Failure must also appear in the text report
-        report = self.read_report(execution)
-
-        self.assertIn(
-            f"Training failed: {failure}",
-            report,
-        )
-
-        self.assertIn(
-            "SALR DIAGNOSTICS",
-            report,
-        )
+        self.assertFalse(list(execution.glob("training_report_*.txt")))
 
     # ========================================================
     # Test 3: Smoke-test option
@@ -648,7 +619,7 @@ class TrainSALRTests(unittest.TestCase):
         history = self.read_history(execution)
 
         self.assertIsNone(history["selected"])
-        self.assertIsNone(history["failure"])
+        self.assertEqual(history["failure"], "No valid checkpoint was selected")
 
         self.assertFalse(
             (execution / "salr-616.npz").exists()
@@ -704,21 +675,18 @@ class TrainSALRTests(unittest.TestCase):
                 updates,
             )
 
-            self.assertEqual(
-                saved["values"],
-                values,
-            )
+            for key in ("learning_rate", "probe_performed", "probe_status",
+                        "probe_gradient_work", "sgd_gradient_work"):
+                self.assertEqual(saved[key], values[key])
+            self.assertNotIn("batch_loss", saved)
+            self.assertNotIn("batch_size", saved)
+            self.assertNotIn("learning_rate_ratio", saved)
 
         # Verify the first probe
-        first = diagnostics[0]["values"]
+        first = diagnostics[0]
 
         self.assertAlmostEqual(
             first["learning_rate"],
-            1.0,
-        )
-
-        self.assertAlmostEqual(
-            first["base_learning_rate"],
             1.0,
         )
 
@@ -751,29 +719,16 @@ class TrainSALRTests(unittest.TestCase):
             2,
         )
 
-        self.assertEqual(
-            first["probe_count"],
-            1,
-        )
-
-        self.assertEqual(
-            first["valid_probe_count"],
-            1,
-        )
-
-        self.assertEqual(
-            first["invalid_probe_count"],
-            0,
-        )
+        self.assertEqual(history["invalid_probes"], 0)
 
         # Verify work accounting
         probe_work = sum(
-            d["values"]["probe_gradient_work"]
+            d["probe_gradient_work"]
             for d in diagnostics
         )
 
         sgd_work = sum(
-            d["values"]["sgd_gradient_work"]
+            d["sgd_gradient_work"]
             for d in diagnostics
         )
 
@@ -786,7 +741,7 @@ class TrainSALRTests(unittest.TestCase):
     # Test 9: Readable training report
     # ========================================================
 
-    def test_training_report_is_saved(self):
+    def test_no_redundant_text_report_is_saved(self):
 
         execution_result = self.invoke()
 
@@ -797,34 +752,8 @@ class TrainSALRTests(unittest.TestCase):
 
         execution = self.get_single_execution()
 
-        report = self.read_report(execution)
-
-        expected_sections = (
-            "SALR PRELIMINARY TRAINING",
-            "TRAINING RESULTS",
-            "SELECTED CHECKPOINT",
-            "SALR DIAGNOSTICS",
-            "Training completed",
-            "Ordinary validation metrics",
-            "NDCG@10",
-            "Recall@10",
-            "Learned parameter norms",
-            "Learning rate statistics",
-            "Sharpness statistics",
-            "Probe statistics",
-            "Computational work breakdown",
-            "Actual training data passes",
-            "Gradient-equivalent passes",
-        )
-
-        for section in expected_sections:
-
-            with self.subTest(section=section):
-
-                self.assertIn(
-                    section,
-                    report,
-                )
+        self.assertFalse(list(execution.glob("training_report_*.txt")))
+        self.assertIn("Validation NDCG@10", execution_result["output"])
 
 
 if __name__ == "__main__":

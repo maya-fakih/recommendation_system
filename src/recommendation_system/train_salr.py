@@ -4,7 +4,6 @@
 import argparse
 from dataclasses import asdict
 from pathlib import Path
-import numpy as np
 
 from recommendation_system.data import Dataset, load_data
 from recommendation_system.experiments import (
@@ -18,416 +17,9 @@ from recommendation_system.optimizers.SALR import SALR
 from recommendation_system.persistence import (
     create_execution,
     save_run,
-    save_text_report,
 )
 
 RESULTS_DIR = Path("results") / "salr_demo"
-
-def print_salr_diagnostics(result: RunResult) -> None:
-    """Summarize adaptive learning rates and probe behavior."""
-
-    print("\n" + "=" * 60)
-    print("SALR DIAGNOSTICS")
-    print("=" * 60)
-
-    diagnostics = [
-        values
-        for _, _, values in result.diagnostics
-    ]
-
-    if not diagnostics:
-        print("No completed SGD updates were recorded.")
-        return
-
-    rates = np.array([
-        d["learning_rate"]
-        for d in diagnostics
-    ])
-
-    probes = [
-        d for d in diagnostics
-        if d["probe_performed"]
-    ]
-
-    valid_probes = [
-        d for d in probes
-        if d["probe_status"] == "valid"
-    ]
-
-    invalid_probes = [
-        d for d in probes
-        if d["probe_status"] != "valid"
-    ]
-
-    print("\nProbe statistics:")
-
-    print("Completed SGD updates:", len(diagnostics))
-    print("Completed probes:", len(probes))
-    print("Valid probes:", len(valid_probes))
-    print("Invalid probes:", len(invalid_probes))
-
-    if probes:
-
-        valid_percentage = (
-            100 * len(valid_probes) / len(probes)
-        )
-
-        print(
-            f"Valid probe percentage: "
-            f"{valid_percentage:.2f}%"
-        )
-
-    if invalid_probes:
-
-        print("\nInvalid probe reasons:")
-
-        reasons = {}
-
-        for d in invalid_probes:
-
-            status = d["probe_status"]
-
-            reasons[status] = (
-                reasons.get(status, 0) + 1
-            )
-
-        for status, count in reasons.items():
-
-            print(f"  {status}: {count}")
-
-    print("\nLearning rate statistics:")
-
-    print(
-        f"Base learning rate: "
-        f"{diagnostics[0]['base_learning_rate']:.8f}"
-    )
-
-    print(f"Initial learning rate: {rates[0]:.8f}")
-    print(f"Final learning rate: {rates[-1]:.8f}")
-    print(f"Minimum learning rate: {rates.min():.8f}")
-    print(f"Maximum learning rate: {rates.max():.8f}")
-    print(f"Mean learning rate: {rates.mean():.8f}")
-    print(f"Median learning rate: {np.median(rates):.8f}")
-    print(f"Learning rate std: {rates.std():.8f}")
-
-    ratios = np.array([
-        d["learning_rate_ratio"]
-        for d in diagnostics
-    ])
-
-    print(
-        f"Minimum learning rate ratio: "
-        f"{ratios.min():.6f}"
-    )
-
-    print(
-        f"Maximum learning rate ratio: "
-        f"{ratios.max():.6f}"
-    )
-
-    print("\nSharpness statistics:")
-
-    if valid_probes:
-
-        sharpness_values = np.array([
-            d["sharpness"]
-            for d in valid_probes
-        ])
-
-        print(
-            f"Initial valid sharpness: "
-            f"{sharpness_values[0]:.8e}"
-        )
-
-        print(
-            f"Final valid sharpness: "
-            f"{sharpness_values[-1]:.8e}"
-        )
-
-        print(
-            f"Minimum sharpness: "
-            f"{sharpness_values.min():.8e}"
-        )
-
-        print(
-            f"Maximum sharpness: "
-            f"{sharpness_values.max():.8e}"
-        )
-
-        print(
-            f"Mean sharpness: "
-            f"{sharpness_values.mean():.8e}"
-        )
-
-        print(
-            f"Median sharpness: "
-            f"{np.median(sharpness_values):.8e}"
-        )
-
-        print(
-            f"Sharpness std: "
-            f"{sharpness_values.std():.8e}"
-        )
-
-    else:
-
-        print("No valid positive sharpness estimates.")
-
-    probe_work = sum(
-        d["probe_gradient_work"]
-        for d in diagnostics
-    )
-
-    sgd_work = sum(
-        d["sgd_gradient_work"]
-        for d in diagnostics
-    )
-
-    recorded_work = probe_work + sgd_work
-
-    unrecorded_work = (
-        result.gradient_work - recorded_work
-    )
-
-    print("\nComputational work breakdown:")
-
-    print("Probe gradient work:", probe_work)
-    print("SGD gradient work:", sgd_work)
-    print("Completed-update gradient work:", recorded_work)
-    print("Total gradient work:", result.gradient_work)
-
-    if unrecorded_work != 0:
-
-        print(
-            "Gradient work outside completed updates:",
-            unrecorded_work,
-        )
-
-    if result.gradient_work > 0:
-
-        probe_percentage = (
-            100 * probe_work / result.gradient_work
-        )
-
-        sgd_percentage = (
-            100 * sgd_work / result.gradient_work
-        )
-
-        print(
-            f"Completed-probe work percentage: "
-            f"{probe_percentage:.2f}%"
-        )
-
-        print(
-            f"Completed-SGD work percentage: "
-            f"{sgd_percentage:.2f}%"
-        )
-
-    print(
-        "Actual training data passes:",
-        diagnostics[-1]["training_data_passes"],
-    )
-
-    print(
-        "Gradient-equivalent passes:",
-        result.data_passes,
-    )
-
-
-def print_training_results(
-    result: RunResult,
-    data: Dataset,
-) -> None:
-    """Print optimization and validation results."""
-
-    print("\n" + "=" * 60)
-    print("TRAINING RESULTS")
-    print("=" * 60)
-
-    print("Stopping reason:", result.stopping_reason)
-
-    print("Gradient work:", result.gradient_work)
-    print("Gradient evaluations:", result.gradient_evaluations)
-    print("Loss-only evaluations:", result.function_evaluations)
-
-    print(
-        "Total function evaluations:",
-        result.total_function_evaluations,
-    )
-
-    print(
-        "Gradient-equivalent passes:",
-        result.data_passes,
-    )
-
-    print(
-        f"Training time: "
-        f"{result.training_seconds:.4f} seconds"
-    )
-
-    print(
-        f"Elapsed time: "
-        f"{result.elapsed_seconds:.4f} seconds"
-    )
-
-    print(
-        "Number of checkpoints:",
-        len(result.checkpoints),
-    )
-
-    if result.failure is not None:
-
-        print("\nTraining failed:", result.failure)
-
-    elif (
-        result.selected is None
-        or result.selected_params is None
-    ):
-
-        print("\nNo valid checkpoint was selected.")
-
-    else:
-
-        print("\nTraining completed successfully.")
-
-    if (
-        result.selected is not None
-        and result.selected_params is not None
-    ):
-
-        best = result.selected
-
-        print("\n" + "-" * 60)
-        print("SELECTED CHECKPOINT")
-        print("-" * 60)
-
-        print("Updates:", best.updates)
-        print("Gradient work:", best.gradient_work)
-
-        print(
-            "Gradient-equivalent passes:",
-            best.gradient_work / len(data.train_triplets),
-        )
-
-        print(
-            "Gradient evaluations:",
-            best.gradient_evaluations,
-        )
-
-        print(
-            "Loss-only evaluations:",
-            best.function_evaluations,
-        )
-
-        print(
-            f"Training time: "
-            f"{best.training_seconds:.4f} seconds"
-        )
-
-        print(
-            f"Elapsed time: "
-            f"{best.elapsed_seconds:.4f} seconds"
-        )
-
-        print(f"Training loss: {best.train_loss:.8f}")
-        print(f"Validation loss: {best.validation_loss:.8f}")
-        print(f"Penalty: {best.penalty:.8f}")
-
-        print(
-            f"Regularized objective: "
-            f"{best.train_loss + best.penalty:.8f}"
-        )
-
-        print(
-            f"Generalization gap: "
-            f"{best.validation_loss - best.train_loss:.8f}"
-        )
-
-        print("\nOrdinary validation metrics:")
-
-        print(
-            f"NDCG@10: "
-            f"{best.validation.ndcg_at_10:.8f}"
-        )
-
-        print(
-            f"Recall@10: "
-            f"{best.validation.recall_at_10:.8f}"
-        )
-
-        print("\nStopping information:")
-
-        work_after_best = (
-            result.gradient_work
-            - best.gradient_work
-        )
-
-        print(
-            "Gradient work after selected checkpoint:",
-            work_after_best,
-        )
-
-        print(
-            "Gradient-equivalent passes after best:",
-            work_after_best / len(data.train_triplets),
-        )
-
-        print("\nLearned parameter norms:")
-
-        for name in ("P", "Q", "W", "b"):
-
-            norm = np.linalg.norm(
-                getattr(result.selected_params, name)
-            )
-
-            print(f"{name}: {norm:.8f}")
-
-        selected_diagnostics = next(
-            (
-                values
-                for work, updates, values
-                in result.diagnostics
-                if work == best.gradient_work
-                and updates == best.updates
-            ),
-            None,
-        )
-
-        if selected_diagnostics is not None:
-
-            print("\nSALR at selected checkpoint:")
-
-            print(
-                "Learning rate:",
-                selected_diagnostics["learning_rate"],
-            )
-
-            print(
-                "Latest sharpness:",
-                selected_diagnostics["sharpness"],
-            )
-
-            print(
-                "Median sharpness:",
-                selected_diagnostics["median_sharpness"],
-            )
-
-            print(
-                "Completed probes:",
-                selected_diagnostics["probe_count"],
-            )
-
-            print(
-                "Invalid probes:",
-                selected_diagnostics["invalid_probe_count"],
-            )
-
-            print(
-                "Actual training data passes:",
-                selected_diagnostics["training_data_passes"],
-            )
-
-    print_salr_diagnostics(result)
 
 def train_salr(
     data: Dataset,
@@ -511,71 +103,45 @@ def train_salr(
         },
     )
 
-    with save_text_report(
-        execution,
-        "training_report",
-        label="Training report",
-    ):
-
-        print("=" * 60)
-        print("SALR TRAINING")
-        print("=" * 60)
-
-        print("\nSeed:", seed)
-
-        print(
-            "Number of training triplets:",
-            len(data.train_triplets),
-        )
-
-        print("\nOptimizer settings:")
-
-        for name, value in asdict(optimizer).items():
-
-            print(f"  {name}: {value}")
-
-        print("\nRegularization and work settings:")
-
-        for name, value in settings.items():
-
-            print(f"  {name}: {value}")
-
-        print("\nStarting training...")
-
-        result = run(
-            optimizer,
-            objective,
-            data,
-            seed=seed,
-            work_interval=work_interval,
-            max_gradient_work=max_gradient_work,
-            early_stopping=early_stopping,
-        )
-
-        # SALR naturally completing its training loop
-        # means that the maximum epoch count was reached.
-
-        if result.stopping_reason == "completed":
-
-            result.stopping_reason = "max_epochs"
-
-        # Save all available information, including failures.
-
-        save_run(
-            execution,
-            "salr",
-            seed,
-            optimizer,
-            result,
-            settings,
-        )
-
-        print_training_results(
-            result,
-            data,
-        )
-
-        print("\nResults saved to:", execution)
+    print(f"SALR seed {seed}: starting training")
+    print("Optimizer settings:", asdict(optimizer))
+    print("Regularization and work settings:", settings)
+    result = run(
+        optimizer,
+        objective,
+        data,
+        seed=seed,
+        work_interval=work_interval,
+        max_gradient_work=max_gradient_work,
+        early_stopping=early_stopping,
+    )
+    if result.stopping_reason == "completed":
+        result.stopping_reason = "max_epochs"
+    result.execution_directory = execution
+    save_run(execution, "salr", seed, optimizer, result, settings)
+    print("Stopping reason:", result.stopping_reason)
+    print("Total gradient work:", result.gradient_work)
+    print("Training time:", result.training_seconds)
+    print("Elapsed time:", result.elapsed_seconds)
+    if result.failure is not None:
+        print("Training failed:", result.failure)
+    elif result.selected is None or result.selected_params is None:
+        print("No valid checkpoint was selected.")
+    else:
+        selected = result.selected
+        print("Selected updates:", selected.updates)
+        print("Selected gradient work:", selected.gradient_work)
+        print("Training loss:", selected.train_loss)
+        print("Validation loss:", selected.validation_loss)
+        print("Generalization gap:", selected.validation_loss - selected.train_loss)
+        print("Penalty:", selected.penalty)
+        print("Validation Recall@10:", selected.validation.recall_at_10)
+        print("Validation NDCG@10:", selected.validation.ndcg_at_10)
+    print("Invalid probes:", sum(
+        values["probe_performed"] and values["probe_status"] != "valid"
+        for _, _, values in result.diagnostics
+    ))
+    print("\nResults saved to:", execution)
 
     return result
 

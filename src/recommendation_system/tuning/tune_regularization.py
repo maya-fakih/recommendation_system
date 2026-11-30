@@ -2,8 +2,8 @@ import argparse
 import csv
 import json
 
-from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
@@ -11,6 +11,7 @@ from ..data import load_data
 from ..model import HybridMatrixFactorization
 from ..objective import PairwiseObjective
 from ..experiments import run
+from ..persistence import checkpoint_record, data_hashes, salr_diagnostics
 
 from .configurations import (
     REGULARIZATION_SEED,
@@ -48,7 +49,7 @@ def save_csv(rows, path):
 
         writer = csv.DictWriter(
             file,
-            fieldnames=list(rows[0].keys()),
+            fieldnames=list(dict.fromkeys(key for row in rows for key in row)),
         )
 
         writer.writeheader()
@@ -105,7 +106,7 @@ def summarize_result(
 
     selected = result.selected
 
-    return {
+    summary = {
         "optimizer": optimizer_name,
         "seed": REGULARIZATION_SEED,
         "lambda_f": lambda_f,
@@ -114,9 +115,13 @@ def summarize_result(
         "success": (
             result.failure is None
             and selected is not None
+            and result.selected_params is not None
         ),
 
-        "failure": result.failure,
+        "failure": result.failure or (
+            "No valid checkpoint was selected"
+            if selected is None or result.selected_params is None else None
+        ),
         "stopping_reason": result.stopping_reason,
 
         # Selected checkpoint metrics
@@ -145,8 +150,8 @@ def summarize_result(
             if selected is not None else None
         ),
 
-        "objective": (
-            selected.train_loss + selected.penalty
+        "generalization_gap": (
+            selected.validation_loss - selected.train_loss
             if selected is not None else None
         ),
 
@@ -156,13 +161,12 @@ def summarize_result(
             if selected is not None else None
         ),
 
-        "selected_gradient_evaluations": (
-            selected.gradient_evaluations
-            if selected is not None else None
+        "selected_updates": selected.updates if selected is not None else None,
+        "selected_checkpoint_index": (
+            result.checkpoints.index(selected) if selected is not None else None
         ),
-
-        "selected_function_evaluations": (
-            selected.function_evaluations
+        "selected_actual_training_data_passes": (
+            checkpoint_record(selected, result.diagnostics)["actual_training_data_passes"]
             if selected is not None else None
         ),
 
@@ -178,33 +182,23 @@ def summarize_result(
 
         # Complete run computational cost
         "total_gradient_work": result.gradient_work,
-        "gradient_evaluations": result.gradient_evaluations,
-        "function_evaluations": result.function_evaluations,
-        "total_function_evaluations":
-            result.total_function_evaluations,
-
-        "hessian_evaluations":
-            result.hessian_evaluations,
-
-        "hessian_vector_products":
-            result.hessian_vector_products,
-
-        "hessian_triplet_work":
-            result.hessian_triplet_work,
-
-        "hvp_triplet_work":
-            result.hvp_triplet_work,
 
         "training_seconds": result.training_seconds,
         "elapsed_seconds": result.elapsed_seconds,
 
-        "data_passes": result.data_passes,
         "completed_sweeps": result.completed_sweeps,
         "accepted_block_updates":
             result.accepted_block_updates,
 
-        "number_of_checkpoints": len(result.checkpoints),
     }
+    if result.hessian_evaluations or result.hessian_vector_products:
+        summary.update({
+            "hessian_evaluations": result.hessian_evaluations,
+            "hessian_vector_products": result.hessian_vector_products,
+            "hessian_triplet_work": result.hessian_triplet_work,
+            "hvp_triplet_work": result.hvp_triplet_work,
+        })
+    return summary
 
 
 # ============================================================
@@ -237,7 +231,10 @@ def save_run_history(
 
     for checkpoint in result.checkpoints:
 
-        row = asdict(checkpoint)
+        row = checkpoint_record(
+            checkpoint, result.diagnostics,
+            include_second_order=bool(result.hessian_evaluations or result.hessian_vector_products),
+        )
 
         # Flatten the ranking metrics dictionary.
         metrics = row.pop("validation")
@@ -246,10 +243,6 @@ def save_run_history(
         row["validation_recall"] = metrics["recall_at_10"]
         row["validation_users"] = metrics["n_users"]
 
-        row["objective"] = (
-            row["train_loss"] + row["penalty"]
-        )
-
         checkpoint_rows.append(row)
 
     save_csv(
@@ -257,20 +250,13 @@ def save_run_history(
         history_directory / "checkpoints.csv",
     )
 
-    save_json(
-        summary,
-        history_directory / "summary.json",
-    )
-
-    save_json(
-        result.block_history,
-        history_directory / "block_history.json",
-    )
-
-    save_json(
-        result.diagnostics,
-        history_directory / "diagnostics.json",
-    )
+    if result.block_history:
+        save_json(result.block_history, history_directory / "block_history.json")
+    if result.diagnostics:
+        save_json(
+            salr_diagnostics(result.diagnostics),
+            history_directory / "diagnostics.json",
+        )
 
     if result.selected_params is not None:
 
@@ -294,7 +280,9 @@ def tune_regularization(
     optimizer_names,
     output_directory,
     pairs=REGULARIZATION_PAIRS,
+    data_directory=None,
 ):
+    tuning_started = perf_counter()
 
     if len(data.train_triplets) != N_TRAIN_TRIPLETS:
         raise ValueError(
@@ -307,6 +295,9 @@ def tune_regularization(
     )
 
     configuration = get_configuration()
+    if data_directory is not None:
+        configuration["data_directory"] = str(data_directory.resolve())
+        configuration["data_hashes"] = data_hashes(data_directory)
 
     configuration["active_optimizers"] = list(
         optimizer_names
@@ -421,6 +412,11 @@ def tune_regularization(
                 f"{result.stopping_reason}"
             )
 
+    save_json({
+        "total_tuning_wall_seconds": perf_counter() - tuning_started,
+        "total_run_elapsed_seconds": sum(row["elapsed_seconds"] for row in all_results),
+        "total_run_training_seconds": sum(row["training_seconds"] for row in all_results),
+    }, output_directory / "tuning_cost.json")
     return all_results
 
 
@@ -494,6 +490,7 @@ def main():
         optimizer_names,
         args.output,
         pairs=pairs,
+        data_directory=args.data,
     )
 
     successful = sum(

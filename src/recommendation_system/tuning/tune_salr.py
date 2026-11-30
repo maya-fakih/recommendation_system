@@ -9,9 +9,11 @@ import math
 from dataclasses import asdict
 from pathlib import Path
 from statistics import mean, stdev
+from time import perf_counter
 
 from ..data import load_data
 from ..experiments import EarlyStopping, SEEDS
+from ..persistence import checkpoint_record, data_hashes, long_path
 from ..train_salr import train_salr
 
 
@@ -282,12 +284,6 @@ def summarize_result(
         if d["probe_status"] != "valid"
     ]
 
-    rates = [
-        float(d["learning_rate"])
-        for d in diagnostics
-        if math.isfinite(d["learning_rate"])
-    ]
-
     success = (
         result.failure is None
         and selected is not None
@@ -306,7 +302,9 @@ def summarize_result(
         "lambda_w": lambda_w,
 
         "success": success,
-        "failure": result.failure,
+        "failure": result.failure or (
+            "No valid checkpoint was selected" if not success else None
+        ),
         "stopping_reason": result.stopping_reason,
 
         "validation_ndcg": (
@@ -348,15 +346,6 @@ def summarize_result(
             else None
         ),
 
-        "objective": (
-            float(
-                selected.train_loss
-                + selected.penalty
-            )
-            if selected is not None
-            else None
-        ),
-
         "selected_updates": (
             selected.updates
             if selected is not None
@@ -365,18 +354,6 @@ def summarize_result(
 
         "selected_gradient_work": (
             selected.gradient_work
-            if selected is not None
-            else None
-        ),
-
-        "selected_gradient_evaluations": (
-            selected.gradient_evaluations
-            if selected is not None
-            else None
-        ),
-
-        "selected_function_evaluations": (
-            selected.function_evaluations
             if selected is not None
             else None
         ),
@@ -395,24 +372,8 @@ def summarize_result(
 
         "total_gradient_work": result.gradient_work,
 
-        "gradient_evaluations": (
-            result.gradient_evaluations
-        ),
-
-        "function_evaluations": (
-            result.function_evaluations
-        ),
-
-        "total_function_evaluations": (
-            result.total_function_evaluations
-        ),
-
         "training_seconds": result.training_seconds,
         "elapsed_seconds": result.elapsed_seconds,
-
-        "gradient_equivalent_passes": (
-            result.data_passes
-        ),
 
         "actual_training_data_passes": (
             float(
@@ -422,39 +383,15 @@ def summarize_result(
             else 0.0
         ),
 
-        "completed_updates": len(diagnostics),
-        "completed_probes": len(probes),
         "invalid_probes": len(invalid_probes),
-
-        "invalid_probe_percentage": (
-            100 * len(invalid_probes) / len(probes)
-            if probes
-            else 0.0
+        "selected_actual_training_data_passes": (
+            checkpoint_record(selected, result.diagnostics)["actual_training_data_passes"]
+            if selected is not None else None
         ),
-
-        "minimum_learning_rate": (
-            min(rates)
-            if rates
-            else None
+        "selected_checkpoint_index": (
+            result.checkpoints.index(selected) if selected is not None else None
         ),
-
-        "maximum_learning_rate": (
-            max(rates)
-            if rates
-            else None
-        ),
-
-        "mean_learning_rate": (
-            mean(rates)
-            if rates
-            else None
-        ),
-
-        "number_of_checkpoints": (
-            len(result.checkpoints)
-        ),
-
-        "run_directory": str(run_directory),
+        "run_directory": str(result.execution_directory or run_directory),
     }
 
 
@@ -469,15 +406,15 @@ SUMMARY_METRICS = (
     "validation_loss",
     "generalization_gap",
     "penalty",
-    "objective",
     "selected_gradient_work",
     "selected_training_seconds",
     "selected_elapsed_seconds",
     "selected_updates",
+    "selected_actual_training_data_passes",
+    "actual_training_data_passes",
     "total_gradient_work",
     "training_seconds",
     "elapsed_seconds",
-    "invalid_probe_percentage",
 )
 
 
@@ -542,7 +479,7 @@ def summarize_configurations(
 
         for metric in SUMMARY_METRICS:
 
-            if complete:
+            if complete and all(row.get(metric) is not None for row in successful):
 
                 values = [
                     float(row[metric])
@@ -604,6 +541,35 @@ def best_configurations(
         )
 
     return eligible[:count]
+
+
+def restore_legacy_selected_passes(rows):
+    """Recover selected actual passes from old per-update histories when available."""
+    for row in rows:
+        if not row.get("success") or "selected_actual_training_data_passes" in row:
+            continue
+        directory = long_path(Path(row["run_directory"]))
+        histories = list(directory.glob(f"executions/train_salr/*/salr-{row['seed']}.json"))
+        values = set()
+        for path in histories:
+            history = load_json(long_path(path))
+            selected = history.get("selected")
+            if not selected or (selected["gradient_work"], selected["updates"]) != (
+                row["selected_gradient_work"], row["selected_updates"]
+            ):
+                continue
+            for entry in history.get("diagnostics", []):
+                if (entry["gradient_work"], entry["updates"]) == (
+                    row["selected_gradient_work"], row["selected_updates"]
+                ):
+                    detail = entry.get("values", entry)
+                    if "training_data_passes" in detail:
+                        values.add(float(detail["training_data_passes"]))
+        if len(values) == 1:
+            row["selected_actual_training_data_passes"] = values.pop()
+        else:
+            row["selected_actual_training_data_passes"] = None
+            print(f"Selected actual passes unavailable for {row['run_directory']}")
 
 
 # ============================================================
@@ -1075,8 +1041,7 @@ def plot_stage(rows, directory, stage):
     plots.mkdir(parents=True, exist_ok=True)
     key = {"01_learning_rate": "learning_rate", "02_probe_step_size": "probe_step_size",
            "03_probe_count": "ascent_steps", "04_probe_frequency": "probe_interval"}.get(stage)
-    for metric in ("validation_ndcg", "validation_recall", "train_loss", "validation_loss",
-                   "selected_gradient_work", "selected_elapsed_seconds"):
+    for metric in ("validation_ndcg",):
         fig, ax = plt.subplots(figsize=(8, 4.5))
         if key:
             groups = {}
@@ -1155,12 +1120,26 @@ def tune_salr(
                 existing.add(key)
 
         stage_directory = output_directory / stage
-        save_progress(stage_rows, stage_directory)
-        save_json(configurations, stage_directory / "configurations.json")
-        if any(r["eligible"] for r in summarize_configurations(stage_rows)):
-            analyze_results(stage_rows, stage_directory, lambda_f, lambda_w)
-        plot_stage(stage_rows, stage_directory, stage)
+        if stage in ("01_learning_rate", "02_probe_step_size",
+                     "03_probe_count", "04_probe_frequency"):
+            plot_stage(stage_rows, stage_directory, stage)
         return stage_rows
+
+    if stage == "probe-count":
+        if (lambda_f, lambda_w) != (0.001, 0.002):
+            raise ValueError(
+                "The standalone probe-count experiment requires the "
+                "provisional regularization pair (0.001, 0.002)."
+            )
+        configurations = probe_count_configurations(BASE_CONFIGURATION)
+        stage_file = output_directory / "stages" / "03_probe_count.json"
+        if stage_file.exists() and load_json(stage_file) != configurations:
+            raise ValueError(
+                "The saved probe-count plan differs from the fixed experiment. "
+                "Use a new output directory to preserve the existing results."
+            )
+        execute("03_probe_count", configurations)
+        return rows
 
     # --------------------------------------------------------
     # Stage 1: Broad learning rate search
@@ -1207,9 +1186,6 @@ def tune_salr(
     best = best_configurations(
         completed_stage_rows
     )[0]
-
-    if stage == "probe-count":
-        return rows
 
     # --------------------------------------------------------
     # Stage 4: Probe frequency
@@ -1298,11 +1274,6 @@ def analyze_results(
 
         "total_gradient_work": sum(
             row["total_gradient_work"]
-            for row in rows
-        ),
-
-        "total_gradient_evaluations": sum(
-            row["gradient_evaluations"]
             for row in rows
         ),
 
@@ -1518,6 +1489,7 @@ def analyze_results(
 
 def main() -> int:
 
+    tuning_started = perf_counter()
     parser = argparse.ArgumentParser(
         description=(
             "Systematic SALR hyperparameter tuning."
@@ -1548,20 +1520,24 @@ def main() -> int:
         help="Resume an interrupted tuning experiment.",
     )
 
-    parser.add_argument("--stage", choices=(*STAGE_NAMES, "all"), default="learning-rate")
+    parser.add_argument(
+        "--stage", choices=(*STAGE_NAMES, "all"), default="learning-rate",
+        help="probe-count runs the fixed provisional experiment independently.",
+    )
     parser.add_argument("--provisional", action="store_true",
                         help="Use the preliminary SALR-specific pair (0.001, 0.002).")
     args = parser.parse_args()
 
-    lambda_f, lambda_w = ((0.001, 0.002) if args.provisional
+    provisional = args.provisional or args.stage == "probe-count"
+    lambda_f, lambda_w = ((0.001, 0.002) if provisional
                           else load_regularization(args.regularization))
 
     output_directory = args.output
-    if args.provisional and output_directory == RESULTS_DIR:
+    if provisional and output_directory == RESULTS_DIR:
         output_directory = RESULTS_DIR.with_name("salr_tuning_provisional")
 
     manifest = {
-        "provisional": args.provisional,
+        "provisional": provisional,
         "optimizer": "SALR",
 
         "lambda_f": lambda_f,
@@ -1602,6 +1578,7 @@ def main() -> int:
         "data_directory": str(
             args.data.resolve()
         ),
+        "data_hashes": data_hashes(args.data),
     }
 
     manifest_file = (
@@ -1626,7 +1603,11 @@ def main() -> int:
             manifest_file
         )
 
-        if previous_manifest != manifest:
+        expected_manifest = manifest.copy()
+        if "data_hashes" not in previous_manifest:
+            expected_manifest.pop("data_hashes")
+            print("Historical manifest has no data hashes; original inputs cannot be verified.")
+        if previous_manifest != expected_manifest:
 
             raise ValueError(
                 "The current experimental settings differ "
@@ -1639,6 +1620,7 @@ def main() -> int:
             if rows_file.exists()
             else []
         )
+        restore_legacy_selected_passes(rows)
 
         print(
             "Resuming tuning with",
@@ -1711,21 +1693,40 @@ def main() -> int:
         MAX_FULL_GRADIENT_EQUIVALENTS,
     )
 
-    rows = tune_salr(
-        data=data,
-        lambda_f=lambda_f,
-        lambda_w=lambda_w,
-        output_directory=output_directory,
-        rows=rows,
-        stage=args.stage,
-    )
-
-    analyze_results(
-        rows=rows,
-        output_directory=output_directory,
-        lambda_f=lambda_f,
-        lambda_w=lambda_w,
-    )
+    cost_file = output_directory / "tuning_cost.json"
+    previous_cost = load_json(cost_file) if args.resume and cost_file.is_file() else {}
+    try:
+        rows = tune_salr(
+            data=data,
+            lambda_f=lambda_f,
+            lambda_w=lambda_w,
+            output_directory=output_directory,
+            rows=rows,
+            stage=args.stage,
+        )
+        analyze_results(
+            rows=rows,
+            output_directory=output_directory,
+            lambda_f=lambda_f,
+            lambda_w=lambda_w,
+        )
+    finally:
+        cost = load_json(cost_file) if cost_file.is_file() else {}
+        cost.update({
+            "total_tuning_wall_seconds": (
+                previous_cost.get("total_tuning_wall_seconds", 0.0)
+                + perf_counter() - tuning_started
+            ),
+            "previous_tuning_time_unavailable": (
+                previous_cost.get("previous_tuning_time_unavailable", False)
+                or (args.resume and "total_tuning_wall_seconds" not in previous_cost)
+            ),
+            "total_runs": len(rows),
+            "total_gradient_work": sum(row["total_gradient_work"] for row in rows),
+            "total_training_seconds": sum(row["training_seconds"] for row in rows),
+            "total_elapsed_seconds": sum(row["elapsed_seconds"] for row in rows),
+        })
+        save_json(cost, cost_file)
 
     return 0
 

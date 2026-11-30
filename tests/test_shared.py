@@ -195,6 +195,6 @@ class SharedTests(unittest.TestCase):
             ))
         self.assertIsNone(history["selected"])
         self.assertEqual(history["hessian_vector_products"], 2)
-        self.assertEqual(history["data_passes"], 2.0)
+        self.assertNotIn("data_passes", history)
         self.assertEqual(history["checkpoints"][0]["hessian_vector_products"], 0)
         self.assertEqual(history["checkpoints"][1]["hessian_vector_products"], 1)

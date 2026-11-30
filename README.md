@@ -82,9 +82,63 @@ demo. Each execution saves its settings, checkpoint history, diagnostics, and
 selected parameters in a separate directory under `results/salr_demo/`. A
 failed run saves its failure details without a selected model.
 
+Experiment runs retain structured checkpoint histories, selected parameters,
+configuration and work/timing information; they do not create duplicate text
+training reports. SALR's saved per-update diagnostics contain the applied rate,
+probe status, sharpness and work needed for its learning-rate plot. BCD histories
+record block solves and second-order costs; its gradient work is not an epoch
+count. Existing result formats remain readable and resumable.
+
+After selecting configurations on ordinary validation, generate comparable
+plots from the individual selected histories in a new directory:
+
+```powershell
+python -m recommendation_system.selected_comparison --history "SALR seed 616" <salr-history.json> --history "BCD seed 616" <bcd-checkpoints.csv> --output <new-plot-directory>
+```
+
+Repeat `--history` for each selected method and seed. The plots use shared axes
+and mark selected checkpoints; the SALR plot marks valid and invalid probes.
+For final evaluation only, pass the already selected parameter files without
+retraining (repeat `--model METHOD SEED PATH` for all three seeds of each
+method):
+
+```powershell
+python -m recommendation_system.evaluate_selected --model SALR 616 <seed-616.npz> --model SALR 617 <seed-617.npz> --model SALR 618 <seed-618.npz> --output <new-evaluation-directory>
+```
+
+This explicitly loads test labels and reports ordinary and cold metrics,
+including the appropriate baselines. Do not use its test results for selection.
+
+To inspect cleanup candidates for a **completed**, inactive experiment without
+changing anything, run:
+
+```powershell
+python -m recommendation_system.cleanup_results <completed-experiment-directory> --dry-run
+```
+
+The report lists each field or file and a plan hash. Never clean an active
+experiment. Cleanup requires explicit approval of that exact unchanged plan:
+`--apply --confirm-completed --approve <plan-hash>`. Historical result fields
+remain intact until an approved cleanup; resuming an old experiment may therefore
+retain legacy columns. For old runs without recorded total tuning wall time,
+the tuning-cost report flags the unavailable earlier time.
+
 The SALR learning-rate pilot uses `results/salr_lr_pilot/`. If that directory is
 not empty, subsequent runs use numbered directories such as
 `results/salr_lr_pilot_2/`, preserving the previous results.
+
+Run the standalone probe-count experiment with:
+
+```sh
+python -m recommendation_system.tuning.tune_salr --stage probe-count --provisional --resume
+```
+
+It uses the provisional regularization pair (0.001, 0.002), learning rate 20,
+probe step size 0.01, probe interval 2, and seeds 616, 617, and 618. It compares
+equal ascent/descent counts of 1, 3, and 5, reusing completed runs from the
+existing provisional tuning directory. Omit `--resume` for a new empty
+directory, or specify another directory with `--output`. An incompatible
+saved probe-count plan requires a new output directory.
 
 ## Block coordinate descent
 

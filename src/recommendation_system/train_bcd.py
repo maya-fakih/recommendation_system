@@ -1,11 +1,11 @@
 import argparse
-import numpy as np
 from pathlib import Path
 
 from recommendation_system.data import load_data
 from recommendation_system.model import HybridMatrixFactorization
 from recommendation_system.objective import PairwiseObjective
 from recommendation_system.experiments import run
+from recommendation_system.persistence import create_execution, save_run
 
 from recommendation_system.optimizers.BCD.block_coordinate_descent import (
     BlockCoordinateDescent,
@@ -111,6 +111,18 @@ def train_bcd(solver, data, seed=616):
         max_gradient_work=200 * len(data.train_triplets),
     )
 
+    output_dir = Path("results/bcd_demo") / solver
+    settings = {
+        "lambda_f": 0.001, "lambda_w": 0.001,
+        "work_interval": len(data.train_triplets),
+        "max_gradient_work": 200 * len(data.train_triplets),
+    }
+    execution = create_execution(
+        output_dir, "train_bcd", {"solver": solver, "seed": seed, **settings}
+    )
+    save_run(execution, "bcd", seed, optimizer, result, settings)
+    print(f"\nResults saved to: {execution}")
+
     # Check whether training succeeded
     if result.failure is not None:
         print(f"Training failed: {result.failure}")
@@ -121,22 +133,21 @@ def train_bcd(solver, data, seed=616):
         return None
 
     # Retrieve the selected model
-    trained_params = result.selected_params
     best = result.selected
 
     # Display training results
     print("\nTraining completed")
     print("Stopping reason:", result.stopping_reason)
     print("Gradient work:", result.gradient_work)
-    print("Gradient evaluations:", result.gradient_evaluations)
     print("Completed sweeps:", result.completed_sweeps)
     print("Accepted block updates:", result.accepted_block_updates)
     print("Training time:", result.training_seconds)
     print("Elapsed time:", result.elapsed_seconds)
 
     # Second-order computational cost
-    print("Hessian evaluations:", result.hessian_evaluations)
-    print("Hessian-vector products:", result.hessian_vector_products)
+    if solver == "newton":
+        print("Hessian evaluations:", result.hessian_evaluations)
+        print("Hessian-vector products:", result.hessian_vector_products)
 
     # Selected checkpoint
     print("\nSelected checkpoint:")
@@ -144,30 +155,8 @@ def train_bcd(solver, data, seed=616):
     print("Training loss:", best.train_loss)
     print("Validation loss:", best.validation_loss)
     print("Penalty:", best.penalty)
-    print("Objective:", best.train_loss + best.penalty)
     print("NDCG@10:", best.validation.ndcg_at_10)
     print("Recall@10:", best.validation.recall_at_10)
-
-    # Inspect the learned parameter norms
-    print("\nLearned parameter norms:")
-
-    for name in ("P", "Q", "W", "b"):
-        array = getattr(trained_params, name)
-        print(f"{name}: {np.linalg.norm(array):.6f}")
-
-    # Save the selected model separately for each solver
-    output_dir = Path("results/bcd_demo") / solver
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    np.savez(
-        output_dir / "trained_parameters.npz",
-        P=trained_params.P,
-        Q=trained_params.Q,
-        W=trained_params.W,
-        b=trained_params.b,
-    )
-
-    print(f"\nModel saved to: {output_dir}")
 
     return result
 

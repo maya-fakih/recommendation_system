@@ -15,11 +15,18 @@ RESULTS_DIR = Path("results")
 
 def load_trained_parameters(solver):
 
-    path = (
-        Path("results/bcd_demo")
-        / solver
-        / "trained_parameters.npz"
-    )
+    directory = Path("results/bcd_demo") / solver
+    legacy = directory / "trained_parameters.npz"
+    executions = directory / "executions" / "train_bcd"
+    candidates = [
+        path for path in executions.glob("*/bcd-616.npz")
+        if path.with_suffix(".json").is_file()
+    ]
+    if legacy.is_file():
+        candidates.append(legacy)
+    if not candidates:
+        raise FileNotFoundError(f"No trained BCD model found in {directory}")
+    path = max(candidates, key=lambda candidate: candidate.stat().st_mtime_ns)
 
     with np.load(path) as saved:
         return Parameters(

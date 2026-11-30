@@ -5,8 +5,6 @@ import hashlib
 import itertools
 import json
 import math
-import shutil
-from dataclasses import asdict
 from pathlib import Path
 from time import perf_counter
 
@@ -17,6 +15,7 @@ from ..data import load_data
 from ..model import HybridMatrixFactorization
 from ..objective import PairwiseObjective
 from ..experiments import run
+from ..persistence import checkpoint_record, long_path
 from ..evaluation import evaluate
 from ..optimizers.BCD import (BlockCoordinateDescent, gradient_descent_optimizer,
                               armijo_gradient_descent_optimizer)
@@ -74,6 +73,7 @@ class MonitoredBCD(BlockCoordinateDescent):
         monitoring = 0.0
         self.extra_monitoring_seconds = 0.0
         self.extra_monitoring_calls = 0
+        self.monitoring_history = []
         for state in super().train(objective, initial, triplets, shuffle_rng):
             yield state
             work = objective.gradient_work
@@ -87,6 +87,7 @@ class MonitoredBCD(BlockCoordinateDescent):
             monitoring += perf_counter() - start
             self.extra_monitoring_seconds = monitoring
             self.extra_monitoring_calls += 1
+            self.monitoring_history.append((work, monitoring))
             if not np.isfinite([loss, score]).all():
                 raise FloatingPointError('Nonfinite stopping diagnostic')
             if score > best:
@@ -115,29 +116,62 @@ def execute(data, c, seed, lf, lw, args, directory):
     r = run(opt, raw, data, seed=seed, work_interval=N)
     row = {'id': identity(c), 'solver': c['solver'], 'seed': seed,
            'lambda_f': lf, 'lambda_w': lw, 'success': r.failure is None and r.selected is not None,
-           'failure': r.failure, 'stopping_reason': opt.reason if r.failure is None else 'failure',
+           'failure': r.failure or ('No valid checkpoint was selected' if r.selected is None else None),
+           'stopping_reason': opt.reason if r.failure is None else 'failure',
            'total_gradient_work': r.gradient_work, 'elapsed_seconds': perf_counter()-start,
-           'training_seconds': max(0, r.training_seconds-getattr(opt,'extra_monitoring_seconds',0)),
-           'extra_monitoring_seconds': getattr(opt,'extra_monitoring_seconds',0),
-           'extra_monitoring_calls': getattr(opt,'extra_monitoring_calls',0)}
-    for key in ('gradient_evaluations','function_evaluations','hessian_evaluations','hessian_vector_products','hessian_triplet_work','hvp_triplet_work','completed_sweeps','accepted_block_updates'):
+           'training_seconds': max(0, r.training_seconds-getattr(opt,'extra_monitoring_seconds',0))}
+    keys = ['completed_sweeps', 'accepted_block_updates']
+    if c['solver'] == 'newton':
+        keys += ['hessian_evaluations', 'hessian_vector_products',
+                 'hessian_triplet_work', 'hvp_triplet_work']
+    for key in keys:
         row[key] = getattr(r,key,None)
     directory.mkdir(parents=True, exist_ok=True)
     history = []
     for cp in r.checkpoints:
-        d = asdict(cp); v = d.pop('validation'); d.update(v)
-        d['objective'] = d['train_loss'] + d['penalty']; history.append(d)
+        d = checkpoint_record(cp, r.diagnostics, include_second_order=c['solver'] == 'newton')
+        v = d.pop('validation'); d.update(v)
+        previous = [seconds for work, seconds in opt.monitoring_history if work < cp.gradient_work]
+        d['training_seconds'] = max(0, d['training_seconds'] - (previous[-1] if previous else 0))
+        history.append(d)
     table(directory/'checkpoints.csv', history)
     dump(directory/'block_history.json', getattr(r,'block_history',[]))
-    dump(directory/'diagnostics.json', r.diagnostics)
     if row['success']:
         cp = r.selected
+        selected_index = r.checkpoints.index(cp)
         row.update(ndcg=cp.validation.ndcg_at_10, recall=cp.validation.recall_at_10,
                    validation_loss=cp.validation_loss, train_loss=cp.train_loss,
-                   objective=cp.train_loss+cp.penalty, selected_work=cp.gradient_work,
-                   selected_training_seconds=cp.training_seconds, selected_elapsed_seconds=cp.elapsed_seconds)
+                   generalization_gap=cp.validation_loss-cp.train_loss, penalty=cp.penalty,
+                   selected_work=cp.gradient_work, selected_updates=cp.updates,
+                   selected_completed_sweeps=cp.completed_sweeps,
+                   selected_accepted_block_updates=cp.accepted_block_updates,
+                   selected_checkpoint_index=selected_index,
+                   selected_training_seconds=history[selected_index]['training_seconds'],
+                   selected_elapsed_seconds=cp.elapsed_seconds,
+                   run_directory=str(directory))
         np.savez(directory/'selected_parameters.npz', **vars(r.selected_params))
     dump(directory/'result.json', row)
+    return row
+
+
+def load_record(path):
+    """Read legacy or current run records without changing the saved files."""
+    path = long_path(path)
+    row = json.loads(path.read_text(encoding='utf8'))
+    row.setdefault('run_directory', str(path.parent))
+    if row['success']:
+        with (path.parent / 'checkpoints.csv').open(newline='', encoding='utf8') as f:
+            history = list(csv.DictReader(f))
+        index = next(
+            i for i, checkpoint in enumerate(history)
+            if int(checkpoint['gradient_work']) == row['selected_work']
+        )
+        row.setdefault('selected_checkpoint_index', index)
+        row.setdefault('selected_updates', int(history[index]['updates']))
+        row.setdefault('selected_completed_sweeps', int(history[index]['completed_sweeps']))
+        row.setdefault('selected_accepted_block_updates', int(history[index]['accepted_block_updates']))
+        row.setdefault('generalization_gap', row['validation_loss'] - row['train_loss'])
+        row.setdefault('penalty', float(history[index]['penalty']))
     return row
 
 
@@ -149,7 +183,7 @@ def summarize(records, configs):
         d = {'id':cid,'solver':c['solver'],'eligible':valid,'runs':len(rows),
              'failures':sum(not r['success'] for r in rows),'settings':json.dumps(c,sort_keys=True)}
         if valid:
-            for key in ('ndcg','recall','validation_loss','selected_work','selected_training_seconds','selected_elapsed_seconds'):
+            for key in ('ndcg','recall','train_loss','validation_loss','generalization_gap','penalty','selected_updates','selected_completed_sweeps','selected_accepted_block_updates','selected_work','selected_training_seconds','selected_elapsed_seconds','total_gradient_work','training_seconds','elapsed_seconds'):
                 d['mean_'+key]=float(np.mean([r[key] for r in rows]))
                 d['std_'+key]=float(np.std([r[key] for r in rows],ddof=1))
         out.append(d)
@@ -206,6 +240,7 @@ def sensitivity(c):
 
 
 def main():
+    tuning_started = perf_counter()
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data',type=Path,default=Path('data'))
     p.add_argument('--output',type=Path,default=Path('results/bcd_tuning_v2'))
@@ -243,22 +278,66 @@ def main():
     if any(out.iterdir()):
         if not args.resume or not path.exists() or json.loads(path.read_text())!=json.loads(json.dumps(manifest)): raise ValueError('Output exists; resume requires identical settings')
     dump(path,manifest)
-    records=[]; configs={}; decisions=[]
+    cost_file = out/'tuning_cost.json'
+    previous_cost = (
+        json.loads(cost_file.read_text(encoding='utf8'))
+        if args.resume and cost_file.is_file() else {}
+    )
+    previous_tuning_seconds = previous_cost.get('total_tuning_wall_seconds', 0.0)
+    records = [load_record(path) for path in long_path(out/'histories').glob('*/*/result.json')] if args.resume else []
+    indexed = {(r['id'], r['seed']): r for r in records}
+    if len(indexed) != len(records):
+        raise ValueError('Duplicate BCD run records in histories')
+    if args.resume and (out/'all_runs.csv').is_file():
+        with (out/'all_runs.csv').open(newline='', encoding='utf8') as f:
+            missing = [(r['id'], int(r['seed'])) for r in csv.DictReader(f)
+                       if (r['id'], int(r['seed'])) not in indexed]
+        if missing:
+            raise ValueError(f'Cannot resume: saved run histories are missing for {missing}')
+    configs={}
+    history_file = out/'search_history.json'
+    decisions = json.loads(history_file.read_text(encoding='utf8')) if args.resume and history_file.is_file() else []
     solvers=list(SOLVERS) if args.solver=='all' else [args.solver]
+    def save_cost():
+        dump(cost_file, {
+            'total_tuning_wall_seconds': previous_tuning_seconds + perf_counter() - tuning_started,
+            'previous_tuning_time_unavailable': (
+                previous_cost.get('previous_tuning_time_unavailable', False)
+                or (args.resume and 'total_tuning_wall_seconds' not in previous_cost)
+            ),
+            'total_run_elapsed_seconds': sum(r['elapsed_seconds'] for r in records),
+            'total_run_training_seconds': sum(r['training_seconds'] for r in records),
+            'solvers': [{'solver':s,'runs':sum(r['solver']==s for r in records),
+                         'gradient_work':sum(r['total_gradient_work'] for r in records if r['solver']==s),
+                         'elapsed_seconds':sum(r['elapsed_seconds'] for r in records if r['solver']==s)}
+                        for s in solvers],
+        })
     def stage(name,candidates):
         ids=[]
         for c in candidates:
             cid=identity(c)
             if cid in configs: continue
             configs[cid]=c; ids.append(cid)
-            dump(out/'histories'/cid/'configuration.json',c)
+            configuration_file = out/'histories'/cid/'configuration.json'
+            if configuration_file.is_file():
+                if json.loads(configuration_file.read_text(encoding='utf8')) != c:
+                    raise ValueError(f'Incompatible saved configuration: {configuration_file}')
+            else:
+                dump(configuration_file,c)
             for seed in SEEDS:
                 directory=out/'histories'/cid/str(seed); result=directory/'result.json'
                 print(name,cid,c['solver'],seed,flush=True)
-                r=json.loads(result.read_text()) if result.exists() else execute(data,c,seed,lf,lw,args,directory)
-                records.append(r); table(out/'all_runs.csv',records)
+                key = (cid, seed)
+                if key not in indexed:
+                    r=load_record(result) if result.exists() else execute(data,c,seed,lf,lw,args,directory)
+                    indexed[key] = r
+                    records.append(r)
+                table(out/'all_runs.csv',records); save_cost()
             table(out/'configuration_summary.csv',summarize(records,configs))
-        decisions.append({'stage':name,'new_configurations':ids}); dump(out/'search_history.json',decisions)
+        decision = {'stage':name,'new_configurations':ids}
+        decisions[:] = [d for d in decisions if d['stage'] != name]
+        decisions.append(decision)
+        dump(history_file,decisions)
     def winners():
         ranked=summarize(records,configs)
         return [configs[next(r['id'] for r in ranked if r['eligible'] and r['solver']==s)] for s in solvers if any(r['eligible'] and r['solver']==s for r in ranked)]
@@ -279,19 +358,44 @@ def main():
         stage('asymmetric_refinement',[d for c in winners() for d in asymmetric(c)])
     ranked=summarize(records,configs); table(out/'configuration_summary.csv',ranked)
     eligible=[r for r in ranked if r['eligible']]
-    table(out/'tuning_cost.csv',[{'solver':s,'runs':sum(r['solver']==s for r in records),'gradient_work':sum(r['total_gradient_work'] for r in records if r['solver']==s),'elapsed_seconds':sum(r['elapsed_seconds'] for r in records if r['solver']==s)} for s in solvers])
+    save_cost()
     if not eligible: raise RuntimeError('No stable three-seed configuration; inspect all_runs.csv')
-    best=eligible[0]; cid=best['id']; dump(out/'best_configuration.json',{'provisional':provisional or args.stage!='all' or args.solver!='all','configuration':configs[cid],'summary':best})
-    for seed in SEEDS:
-        dest=out/'selected_models'/f'seed_{seed}.npz'; dest.parent.mkdir(exist_ok=True)
-        shutil.copyfile(out/'histories'/cid/str(seed)/'selected_parameters.npz',dest)
+    best=eligible[0]; cid=best['id']; dump(out/'best_configuration.json',{'provisional':provisional or args.stage!='all' or args.solver!='all','configuration':configs[cid],'summary':best,'selected_runs':[r for r in records if r['id']==cid]})
     plots=out/'plots'; plots.mkdir(exist_ok=True)
-    for x in ('mean_selected_work','mean_selected_training_seconds'):
-        fig,ax=plt.subplots()
-        for s in solvers:
-            rows=[r for r in eligible if r['solver']==s]
-            if rows: ax.scatter([r[x] for r in rows],[r['mean_ndcg'] for r in rows],label=s)
-        ax.set(xlabel=x,ylabel='Mean validation NDCG@10'); ax.legend(); fig.tight_layout(); fig.savefig(plots/f'{x}.png',dpi=200); plt.close(fig)
+    for s in solvers:
+        solver_rows = [r for r in eligible if r['solver'] == s]
+        if not solver_rows:
+            continue
+        reference = configs[solver_rows[0]['id']]
+        for block in ('p', 'qwb', 'both'):
+            base_block = 'p' if block == 'both' else block
+            for key in reference[base_block]:
+                if block == 'both' and (
+                    key not in reference['qwb'] or reference['p'][key] != reference['qwb'][key]
+                ):
+                    continue
+                varying = {('p', key), ('qwb', key)} if block == 'both' else {(block, key)}
+                values = []
+                for row in solver_rows:
+                    candidate = configs[row['id']]
+                    if (block != 'both' or candidate['p'][key] == candidate['qwb'][key]) and all(
+                        candidate[b][k] == reference[b][k]
+                        for b in ('p', 'qwb') for k in reference[b]
+                        if (b, k) not in varying
+                    ):
+                        values.append((candidate[base_block][key], row['mean_ndcg'], row['std_ndcg']))
+                if len({v[0] for v in values}) < 2:
+                    continue
+                values.sort()
+                fig, ax = plt.subplots()
+                ax.errorbar([v[0] for v in values], [v[1] for v in values],
+                            yerr=[v[2] for v in values], marker='o', capsize=3)
+                ax.set(xlabel=f'{block} {key}', ylabel='Mean validation NDCG@10',
+                       title=f'BCD {s}: {block} {key}')
+                fig.tight_layout()
+                fig.savefig(plots/f'{s}_{block}_{key}.png', dpi=200)
+                plt.close(fig)
+    save_cost()
     print('Best:',json.dumps(best,indent=2))
 
 if __name__=='__main__': main()

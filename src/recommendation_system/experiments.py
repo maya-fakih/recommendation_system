@@ -3,6 +3,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -117,6 +118,7 @@ class RunResult:
     total_function_evaluations: int
     block_history: list[dict[str, int | str | bool | None]]
     stopping_reason: str
+    execution_directory: Path | None = None
 
 
 def run(
