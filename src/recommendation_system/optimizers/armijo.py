@@ -3,6 +3,7 @@
 import numpy as np
 from time import perf_counter
 from dataclasses import dataclass
+from collections.abc import Callable
 
 from .gradient_descent import (
     gradient_step,
@@ -15,6 +16,11 @@ class ArmijoResult(GDResult):
     function_evaluations: int
     backtracking_steps: int
     step_sizes: list
+
+
+class LineSearchError(FloatingPointError):
+    """A line search could not find a descent step."""
+
 
 def armijo_backtracking(
     loss_function,
@@ -81,7 +87,7 @@ def armijo_backtracking(
         # Reduce the step size
         alpha *= beta
 
-    raise FloatingPointError(
+    raise LineSearchError(
         "Armijo backtracking failed to find an acceptable step"
     )
 
@@ -95,6 +101,7 @@ def gradient_descent_armijo(
     tolerance: float = DEFAULT_TOLERANCE,
     max_iterations: int = 100,
     max_backtracks: int = DEFAULT_MAX_BACKTRACKS,
+    step_callback: Callable[[float], None] | None = None,
 ) -> ArmijoResult:
     """Minimize a differentiable function using Armijo GD."""
 
@@ -200,6 +207,8 @@ def gradient_descent_armijo(
 
         # Record the accepted step size
         step_sizes.append(alpha)
+        if step_callback is not None:
+            step_callback(alpha)
 
     elapsed_seconds = perf_counter() - start_time
 

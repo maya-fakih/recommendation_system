@@ -14,6 +14,7 @@ from .armijo import (
     DEFAULT_C,
     DEFAULT_BETA,
     DEFAULT_MAX_BACKTRACKS,
+    LineSearchError,
 )
 
 DEFAULT_CG_TOLERANCE = 1e-4
@@ -218,7 +219,7 @@ def newton_backtracking(
         # Reduce step size
         alpha *= beta
 
-    raise FloatingPointError(
+    raise LineSearchError(
         "Newton backtracking failed to find an acceptable step"
     )
 

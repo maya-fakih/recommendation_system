@@ -10,7 +10,7 @@ from .data import Dataset
 from .evaluation import RankingMetrics, evaluate
 from .model import Parameters
 from .objective import PairwiseObjective
-from .optimizer import CountedObjective, Optimizer
+from .optimizer import CountedObjective, GradientBudgetExceeded, Optimizer
 
 
 SEEDS = (616, 617, 618)
@@ -41,6 +41,15 @@ class Checkpoint:
     validation_loss: float
     penalty: float
     validation: RankingMetrics
+    function_evaluations: int
+    hessian_evaluations: int
+    hessian_vector_products: int
+    hessian_triplet_work: int
+    hvp_triplet_work: int
+    completed_sweeps: int | None
+    accepted_block_updates: int | None
+    gradient_evaluations: int
+    total_function_evaluations: int
 
 
 @dataclass
@@ -53,6 +62,18 @@ class RunResult:
     gradient_work: int
     diagnostics: list[tuple[int, int, dict[str, float]]]
     failure: str | None
+    function_evaluations: int
+    hessian_evaluations: int
+    hessian_vector_products: int
+    hessian_triplet_work: int
+    hvp_triplet_work: int
+    data_passes: float | None
+    completed_sweeps: int | None
+    accepted_block_updates: int | None
+    gradient_evaluations: int
+    total_function_evaluations: int
+    block_history: list[dict[str, int | str | bool | None]]
+    stopping_reason: str
 
 
 def run(
@@ -62,29 +83,43 @@ def run(
     *,
     seed: int,
     work_interval: int,
+    max_gradient_work: int | None = None,
 ) -> RunResult:
     """Monitor the first accepted state at or after each work threshold."""
     if work_interval < 1:
         raise ValueError("Expected a positive gradient-work interval")
     start = perf_counter()
     initial, shuffle_rng = initialize(data, seed)
-    counted = CountedObjective(objective)
+    counted = CountedObjective(objective, max_gradient_work=max_gradient_work)
     checkpoints = []
     diagnostics = []
+    block_history = []
     selected = selected_params = None
     next_work = work_interval
     monitoring_seconds = 0.0
     failure = None
+    completed_sweeps = accepted_block_updates = None
 
     try:
         for state in optimizer.train(counted, initial, data.train_triplets, shuffle_rng):
             params = state.params
             if any(not np.isfinite(array).all() for array in vars(params).values()):
                 raise FloatingPointError("Non-finite accepted parameters")
+            completed_sweeps = state.completed_sweeps
+            accepted_block_updates = state.accepted_block_updates
+            if state.stopping_reason is not None:
+                block_history.append({
+                    "updates": state.updates,
+                    "block": state.block,
+                    "gradient_work": counted.gradient_work,
+                    "accepted": state.accepted,
+                    "inner_iterations": state.inner_iterations,
+                    "stopping_reason": state.stopping_reason,
+                })
             if state.diagnostics is not None:
                 diagnostics.append((counted.gradient_work, state.updates, dict(state.diagnostics)))
             # Probes consume work, but only accepted states are eligible for checkpoints.
-            if counted.gradient_work < next_work:
+            if not state.accepted or counted.gradient_work < next_work:
                 continue
             checkpoint_start = perf_counter()
             train_loss = objective.data_loss(params, data.train_triplets)
@@ -100,6 +135,17 @@ def run(
                 counted.gradient_work, state.updates, state.data_passes,
                 checkpoint_start - start, checkpoint_start - start - monitoring_seconds,
                 train_loss, validation_loss, penalty, metrics,
+                function_evaluations=counted.function_evaluations,
+                hessian_evaluations=counted.hessian_evaluations,
+                hessian_vector_products=counted.hessian_vector_products,
+                hessian_triplet_work=counted.hessian_triplet_work,
+                hvp_triplet_work=counted.hvp_triplet_work,
+                completed_sweeps=completed_sweeps,
+                accepted_block_updates=accepted_block_updates,
+                gradient_evaluations=counted.gradient_evaluations,
+                total_function_evaluations=(
+                    counted.function_evaluations + counted.gradient_evaluations
+                ),
             )
             checkpoints.append(snapshot)
             if selected is None or metrics.ndcg_at_10 > selected.validation.ndcg_at_10:
@@ -109,11 +155,34 @@ def run(
             next_work = (counted.gradient_work // work_interval + 1) * work_interval
     except FloatingPointError as error:
         failure = str(error)
+    except (ValueError, np.linalg.LinAlgError) as error:
+        failure = f"{type(error).__name__}: {error}"
+    except GradientBudgetExceeded as error:
+        failure = str(error)
     elapsed = perf_counter() - start
     return RunResult(
         checkpoints, selected if failure is None else None,
         selected_params if failure is None else None, elapsed, elapsed - monitoring_seconds,
         counted.gradient_work, diagnostics, failure,
+        function_evaluations=counted.function_evaluations,
+        hessian_evaluations=counted.hessian_evaluations,
+        hessian_vector_products=counted.hessian_vector_products,
+        hessian_triplet_work=counted.hessian_triplet_work,
+        hvp_triplet_work=counted.hvp_triplet_work,
+        data_passes=(
+            counted.gradient_work / len(data.train_triplets)
+            if len(data.train_triplets) else None
+        ),
+        completed_sweeps=completed_sweeps,
+        accepted_block_updates=accepted_block_updates,
+        gradient_evaluations=counted.gradient_evaluations,
+        total_function_evaluations=counted.function_evaluations + counted.gradient_evaluations,
+        block_history=block_history,
+        stopping_reason=(
+            "failure" if failure is not None else
+            "gradient_budget" if block_history and block_history[-1]["stopping_reason"] == "gradient_budget"
+            else "max_sweeps" if completed_sweeps is not None else "completed"
+        ),
     )
 
 

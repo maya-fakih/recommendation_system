@@ -5,9 +5,10 @@ import numpy as np
 
 from ...model import Parameters
 from ...objective import PairwiseObjective
-from ...optimizer import CountedObjective, Optimizer, TrainingState
-from ..armijo import gradient_descent_armijo
+from ...optimizer import CountedObjective, GradientBudgetExceeded, Optimizer, TrainingState
+from ..armijo import LineSearchError, gradient_descent_armijo
 from ..gradient_descent import gradient_descent
+from ..newton import newton
 
 
 InnerOptimizer = Callable[..., object]
@@ -53,7 +54,8 @@ class BlockCoordinateDescent(Optimizer):
     ``loss_and_grad`` and ``x0``. The P optimizer additionally receives a
     ``hessian_function``; the Q/W/b optimizer receives a
     ``hessian_vector_product``. An inner optimizer must return an array or an
-    optimization result with an ``x`` array.
+    optimization result with an ``x`` array. A candidate is retained only if
+    it does not increase the objective.
     """
 
     p_optimizer: InnerOptimizer
@@ -85,9 +87,13 @@ class BlockCoordinateDescent(Optimizer):
         pairwise_objective = objective.objective
         params = _copy_parameters(initial)
         updates = 0
+        accepted_block_updates = 0
 
-        for _ in range(self.max_sweeps):
+        for sweep in range(self.max_sweeps):
             p_initial = params.P.copy()
+            p_last = None
+            p_evaluated = None
+            p_gradient_calls = 0
 
             def p_params(vector: np.ndarray) -> Parameters:
                 return Parameters(
@@ -99,7 +105,15 @@ class BlockCoordinateDescent(Optimizer):
                 return objective.loss(p_params(vector), triplets)
 
             def p_loss_and_grad(vector: np.ndarray) -> tuple[float, np.ndarray]:
-                loss, gradient = objective.loss_and_grad(p_params(vector), triplets)
+                nonlocal p_last, p_evaluated, p_gradient_calls
+                try:
+                    loss, gradient = objective.loss_and_grad(p_params(vector), triplets)
+                except GradientBudgetExceeded:
+                    p_last = vector.copy()
+                    raise
+                p_last = vector.copy()
+                p_evaluated = p_last
+                p_gradient_calls += 1
                 return loss, gradient.P
 
             def p_hessian(vector: np.ndarray) -> np.ndarray:
@@ -107,18 +121,80 @@ class BlockCoordinateDescent(Optimizer):
                 objective.hessian_triplet_work += len(triplets)
                 return pairwise_objective.hessian_P(p_params(vector), triplets)
 
-            p_result = self.p_optimizer(
-                loss_function=p_loss,
-                loss_and_grad=p_loss_and_grad,
-                x0=p_initial,
-                hessian_function=p_hessian,
-                **self.p_optimizer_settings,
-            )
-            params.P = _optimized_array(p_result, p_initial.shape)
+            p_initial_loss = p_loss(p_initial)
+            p_budget_exhausted = False
+            p_error = None
+            p_recovered_previous = False
+            try:
+                p_result = self.p_optimizer(
+                    loss_function=p_loss,
+                    loss_and_grad=p_loss_and_grad,
+                    x0=p_initial.copy(),
+                    hessian_function=p_hessian,
+                    **self.p_optimizer_settings,
+                )
+            except GradientBudgetExceeded:
+                p_budget_exhausted = True
+                p_result = (
+                    p_last if self.p_optimizer in (
+                        gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                    ) and p_last is not None else p_initial
+                )
+            except FloatingPointError as error:
+                p_error = error
+                p_result = p_initial
+            try:
+                p_candidate = _optimized_array(p_result, p_initial.shape)
+                p_accepted = (
+                    p_error is None
+                    and (not p_budget_exhausted or not np.array_equal(p_candidate, p_initial))
+                    and p_loss(p_candidate) <= p_initial_loss
+                )
+                if (p_budget_exhausted and not p_accepted and p_evaluated is not None
+                        and self.p_optimizer in (
+                            gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                        ) and not np.array_equal(p_evaluated, p_initial)):
+                    p_candidate = p_evaluated
+                    p_accepted = p_loss(p_candidate) <= p_initial_loss
+                    p_recovered_previous = p_accepted
+            except FloatingPointError as error:
+                p_error = error
+                p_accepted = False
+            if p_accepted:
+                params.P = p_candidate
+                accepted_block_updates += 1
             updates += 1
-            yield TrainingState(_copy_parameters(params), updates, data_passes=float(updates))
+            yield TrainingState(
+                _copy_parameters(params), updates,
+                data_passes=objective.gradient_work / len(triplets),
+                completed_sweeps=sweep,
+                accepted_block_updates=accepted_block_updates,
+                accepted=p_accepted,
+                inner_iterations=(
+                    max(0, p_gradient_calls - int(p_recovered_previous))
+                    if p_budget_exhausted and self.p_optimizer in (
+                        gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                    ) else max(0, p_gradient_calls - 1) if p_error is not None
+                    else getattr(p_result, "iterations", None)
+                ),
+                stopping_reason=(
+                    "line_search_failure" if isinstance(p_error, LineSearchError) else
+                    "numerical_failure" if p_error is not None else
+                    "gradient_budget" if p_budget_exhausted else
+                    "gradient_tolerance" if getattr(p_result, "converged", False) else
+                    "max_iterations" if hasattr(p_result, "iterations") else "unknown"
+                ),
+                block="P",
+            )
+            if p_error is not None:
+                raise p_error
+            if p_budget_exhausted:
+                return
 
             qwb_initial = _pack_qwb(params)
+            qwb_last = None
+            qwb_evaluated = None
+            qwb_gradient_calls = 0
 
             def qwb_params(vector: np.ndarray) -> Parameters:
                 q_size = params.Q.size
@@ -135,7 +211,15 @@ class BlockCoordinateDescent(Optimizer):
                 return objective.loss(qwb_params(vector), triplets)
 
             def qwb_loss_and_grad(vector: np.ndarray) -> tuple[float, np.ndarray]:
-                loss, gradient = objective.loss_and_grad(qwb_params(vector), triplets)
+                nonlocal qwb_last, qwb_evaluated, qwb_gradient_calls
+                try:
+                    loss, gradient = objective.loss_and_grad(qwb_params(vector), triplets)
+                except GradientBudgetExceeded:
+                    qwb_last = vector.copy()
+                    raise
+                qwb_last = vector.copy()
+                qwb_evaluated = qwb_last
+                qwb_gradient_calls += 1
                 return loss, _pack_qwb(gradient)
 
             def qwb_hessian_vector_product(
@@ -154,16 +238,75 @@ class BlockCoordinateDescent(Optimizer):
                     product_q.ravel(), product_w.ravel(), product_b.ravel(),
                 ))
 
-            qwb_result = self.qwb_optimizer(
-                loss_function=qwb_loss,
-                loss_and_grad=qwb_loss_and_grad,
-                x0=qwb_initial,
-                hessian_vector_product=qwb_hessian_vector_product,
-                **self.qwb_optimizer_settings,
-            )
-            params = qwb_params(_optimized_vector(qwb_result, qwb_initial.size))
+            qwb_initial_loss = qwb_loss(qwb_initial)
+            qwb_budget_exhausted = False
+            qwb_error = None
+            qwb_recovered_previous = False
+            try:
+                qwb_result = self.qwb_optimizer(
+                    loss_function=qwb_loss,
+                    loss_and_grad=qwb_loss_and_grad,
+                    x0=qwb_initial.copy(),
+                    hessian_vector_product=qwb_hessian_vector_product,
+                    **self.qwb_optimizer_settings,
+                )
+            except GradientBudgetExceeded:
+                qwb_budget_exhausted = True
+                qwb_result = (
+                    qwb_last if self.qwb_optimizer in (
+                        gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                    ) and qwb_last is not None else qwb_initial
+                )
+            except FloatingPointError as error:
+                qwb_error = error
+                qwb_result = qwb_initial
+            try:
+                qwb_candidate = _optimized_vector(qwb_result, qwb_initial.size)
+                qwb_accepted = (
+                    qwb_error is None
+                    and (not qwb_budget_exhausted or not np.array_equal(qwb_candidate, qwb_initial))
+                    and qwb_loss(qwb_candidate) <= qwb_initial_loss
+                )
+                if (qwb_budget_exhausted and not qwb_accepted and qwb_evaluated is not None
+                        and self.qwb_optimizer in (
+                            gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                        ) and not np.array_equal(qwb_evaluated, qwb_initial)):
+                    qwb_candidate = qwb_evaluated
+                    qwb_accepted = qwb_loss(qwb_candidate) <= qwb_initial_loss
+                    qwb_recovered_previous = qwb_accepted
+            except FloatingPointError as error:
+                qwb_error = error
+                qwb_accepted = False
+            if qwb_accepted:
+                params = qwb_params(qwb_candidate)
+                accepted_block_updates += 1
             updates += 1
-            yield TrainingState(_copy_parameters(params), updates, data_passes=float(updates))
+            yield TrainingState(
+                _copy_parameters(params), updates,
+                data_passes=objective.gradient_work / len(triplets),
+                completed_sweeps=sweep if qwb_budget_exhausted or qwb_error is not None else sweep + 1,
+                accepted_block_updates=accepted_block_updates,
+                accepted=qwb_accepted,
+                inner_iterations=(
+                    max(0, qwb_gradient_calls - int(qwb_recovered_previous))
+                    if qwb_budget_exhausted and self.qwb_optimizer in (
+                        gradient_descent_optimizer, armijo_gradient_descent_optimizer, newton,
+                    ) else max(0, qwb_gradient_calls - 1) if qwb_error is not None
+                    else getattr(qwb_result, "iterations", None)
+                ),
+                stopping_reason=(
+                    "line_search_failure" if isinstance(qwb_error, LineSearchError) else
+                    "numerical_failure" if qwb_error is not None else
+                    "gradient_budget" if qwb_budget_exhausted else
+                    "gradient_tolerance" if getattr(qwb_result, "converged", False) else
+                    "max_iterations" if hasattr(qwb_result, "iterations") else "unknown"
+                ),
+                block="QWB",
+            )
+            if qwb_error is not None:
+                raise qwb_error
+            if qwb_budget_exhausted:
+                return
 
 
 def _copy_parameters(params: Parameters) -> Parameters:
