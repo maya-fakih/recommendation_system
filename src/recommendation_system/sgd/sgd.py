@@ -68,6 +68,7 @@ class SGD(Optimizer):
             evaluation_rng.integers(0, 2**63, dtype=np.int64)
         )
         params = initial
+        self.stopping_reason = "gradient_budget"
         updates = processed = rejected = loss_work = 0
         order = None
         offset = 0
@@ -138,6 +139,7 @@ class SGD(Optimizer):
                 self.resume_state = None
                 yield TrainingState(params, updates, processed / len(triplets), {"full_gradient_norm": norm})
                 if norm <= self.gradient_tolerance:
+                    self.stopping_reason = "gradient_tolerance"
                     return
         # A fully exhausted training iterator must not implicitly resume.
         # Interrupted iterators still retain their most recent checkpoint.

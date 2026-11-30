@@ -81,6 +81,7 @@ class SAM(Optimizer):
         if len(triplets) == 0:
             raise ValueError("Training triplets must not be empty")
         params = initial
+        self.stopping_reason = "max_epochs"
         updates = examples_seen = 0
         for epoch in range(self.epochs):
             rate = self.rate_at_epoch(epoch)
@@ -89,6 +90,7 @@ class SAM(Optimizer):
                 batch = triplets[order[start:start + self.batch_size]]
                 cost = len(batch) * (2 if self.radius > 0 else 1)
                 if self.max_gradient_work is not None and objective.gradient_work + cost > self.max_gradient_work:
+                    self.stopping_reason = "gradient_budget"
                     return
                 params = self._step(objective, params, batch, rate)
                 updates += 1
@@ -96,9 +98,11 @@ class SAM(Optimizer):
                 yield TrainingState(params, updates, examples_seen / len(triplets))
             if self.gradient_tolerance is not None:
                 if self.max_gradient_work is not None and objective.gradient_work + len(triplets) > self.max_gradient_work:
+                    self.stopping_reason = "gradient_budget"
                     return
                 _, gradient = objective.loss_and_grad(params, triplets)
                 norm = float(np.sqrt(sum(np.vdot(a, a) for a in vars(gradient).values())))
                 yield TrainingState(params, updates, examples_seen / len(triplets), {"full_gradient_norm": norm})
                 if norm <= self.gradient_tolerance:
+                    self.stopping_reason = "gradient_tolerance"
                     return

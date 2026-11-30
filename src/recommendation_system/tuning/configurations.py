@@ -15,6 +15,8 @@ from ..optimizers.BCD.block_coordinate_descent import (
 from ..optimizers.SALR import SALR
 from ..optimizers.newton import newton
 from ..experiments import EarlyStopping, SEEDS
+from ..sam import SAM
+from ..sgd.sgd import SGD
 
 
 # ============================================================
@@ -99,6 +101,33 @@ def create_salr():
     return SALR(**SALR_SETTINGS.copy())
 
 
+SGD_SELECTED_SETTINGS = {
+    "learning_rate": 2.0,
+    "batch_size": 256,
+    "max_gradient_work": 10872000,
+    "gradient_tolerance": 1e-4,
+}
+
+SAM_SELECTED_SETTINGS = {
+    "learning_rate": 2.0,
+    "radius": 1.0,
+    "epochs": 100,
+    "batch_size": 256,
+    "max_gradient_work": 1087200,
+    "gradient_tolerance": None,
+    "decay_start_epoch": 50,
+    "decay_factor": 0.99,
+}
+
+
+def create_sgd():
+    return SGD(**SGD_SELECTED_SETTINGS)
+
+
+def create_sam():
+    return SAM(**SAM_SELECTED_SETTINGS)
+
+
 # ============================================================
 # 5. Optimizer registry
 # ============================================================
@@ -150,6 +179,8 @@ register_optimizer("BCD", create_bcd, {
     "qwb_optimizer_settings": BCD_INNER_SETTINGS.copy(),
 })
 register_optimizer("SALR", create_salr, SALR_SETTINGS.copy())
+register_optimizer("SGD", create_sgd, SGD_SELECTED_SETTINGS.copy())
+register_optimizer("SAM", create_sam, SAM_SELECTED_SETTINGS.copy())
 
 
 # ============================================================

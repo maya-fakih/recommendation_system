@@ -1,10 +1,11 @@
-"""Train SALR or BCD using the shared experiment runner."""
+"""Train selected optimizer candidates using the shared experiment runner."""
 import argparse
+import json
 from dataclasses import asdict
 from pathlib import Path
 
 from .data import Dataset, load_data
-from .experiments import EarlyStopping, RunResult, run
+from .experiments import EarlyStopping, RunResult, SEEDS, run
 from .model import HybridMatrixFactorization
 from .objective import PairwiseObjective
 from .optimizers.BCD.block_coordinate_descent import (
@@ -13,6 +14,10 @@ from .optimizers.BCD.block_coordinate_descent import (
 from .optimizers.newton import newton
 from .optimizers.SALR import SALR
 from .persistence import create_execution, save_run
+from .tuning.configurations import (
+    BCD_TUNING_DEFAULTS, N_TRAIN_TRIPLETS, SOLVERS,
+    create_sam, create_sgd,
+)
 
 
 def configure_bcd(solver):
@@ -518,21 +523,144 @@ def salr_training_main(argv=None) -> int:
 
 
 
+FINAL_SALR_SETTINGS = {
+    "learning_rate": 20.0, "probe_step_size": 0.01,
+    "ascent_steps": 3, "descent_steps": 3, "probe_interval": 5,
+    "max_epochs": 500,
+}
+FINAL_BCD_CONFIGURATION = Path("results") / "bcd_tuning_v2" / "best_configuration.json"
+FINAL_RESULTS = Path("results") / "final_training"
+CONFIGURATION_SOURCES = {
+    "SGD": "origin/sgd-results@c8a853379e36bebf4364948453ba371dfbf8bd6e",
+    "SAM": "origin/sam-results@e95dd487e683a052b1d773100bd99ba02e8a1ae4",
+    "SALR": "results/salr_tuning_provisional/best_configuration.json",
+}
+
+
+def load_bcd_configuration(path: Path) -> dict:
+    """Read a v2 selection backed by three successful runs."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Completed BCD selection not found: {path}")
+    with path.open(encoding="utf-8") as file:
+        selected = json.load(file)
+    if not isinstance(selected, dict):
+        raise ValueError(f"Invalid BCD selection: {path}")
+    config = selected.get("configuration")
+    summary = selected.get("summary")
+    runs = selected.get("selected_runs")
+    if (not isinstance(config, dict) or config.get("solver") not in SOLVERS
+            or not isinstance(config.get("p"), dict)
+            or not isinstance(config.get("qwb"), dict)
+            or not isinstance(summary, dict) or summary.get("eligible") is not True
+            or not isinstance(runs, list) or len(runs) != len(SEEDS)
+            or any(not isinstance(row, dict) or row.get("success") is not True
+                   or not isinstance(row.get("seed"), int) for row in runs)
+            or {row.get("seed") for row in runs} != set(SEEDS)):
+        raise ValueError(f"Invalid or ineligible BCD selection: {path}")
+    return selected
+
+
+def final_optimizer(name, data, objective, bcd_config):
+    if name == "SGD":
+        return create_sgd()
+    if name == "SAM":
+        return create_sam()
+    if name == "SALR":
+        return SALR(**FINAL_SALR_SETTINGS)
+    if name == "BCD":
+        # Reuse the same validation-patience and stabilization rules as tuning.
+        from .tune import MonitoredBCD
+
+        config = bcd_config["configuration"]
+        solver = SOLVERS[config["solver"]]
+        optimizer = MonitoredBCD(
+            p_optimizer=solver, qwb_optimizer=solver,
+            max_sweeps=BCD_TUNING_DEFAULTS["max_sweeps"],
+            p_optimizer_settings=dict(config["p"]),
+            qwb_optimizer_settings=dict(config["qwb"]),
+        )
+        optimizer.raw, optimizer.data = objective, data
+        optimizer.minimum = BCD_TUNING_DEFAULTS["minimum"]
+        optimizer.patience = BCD_TUNING_DEFAULTS["patience"]
+        optimizer.stabilization_window = BCD_TUNING_DEFAULTS["stabilization_window"]
+        optimizer.stabilization_tolerance = BCD_TUNING_DEFAULTS["stabilization_tolerance"]
+        optimizer.reason = "safety_max_sweeps"
+        optimizer.monitoring_history = []
+        optimizer.extra_monitoring_seconds = 0.0
+        return optimizer
+    raise ValueError(f"Unknown optimizer: {name}")
+
+
+def train_final(data, name, seed, output, bcd_config=None, bcd_path=None):
+    objective = PairwiseObjective(HybridMatrixFactorization(data.Z, data.q_index), 0.001, 0.001)
+    optimizer = final_optimizer(name, data, objective, bcd_config)
+    early_stopping = EarlyStopping(200, 100) if name == "SALR" else None
+    settings = {
+        "candidate": True, "lambda_f": 0.001, "lambda_w": 0.001,
+        "model": {"latent_dim": 32, "init_mean": 0.0, "init_std": 0.01, "bias_init": 0.0},
+        "work_interval": N_TRAIN_TRIPLETS,
+        "checkpoint_selection": "highest ordinary-validation NDCG@10; earliest on ties",
+        "early_stopping": asdict(early_stopping) if early_stopping else None,
+        "configuration_source": CONFIGURATION_SOURCES.get(name, str(bcd_path)),
+    }
+    if name == "BCD":
+        settings["bcd_selection"] = str(bcd_path)
+        settings["bcd_selection_provisional"] = bcd_config.get("provisional")
+        settings["bcd_stopping"] = dict(BCD_TUNING_DEFAULTS)
+    print(f"Training {name}, seed {seed}", flush=True)
+    result = run(optimizer, objective, data, seed=seed, work_interval=N_TRAIN_TRIPLETS,
+                 early_stopping=early_stopping, model_settings=settings["model"])
+    if result.failure is None and result.stopping_reason == "completed":
+        result.stopping_reason = (
+            "max_epochs" if name == "SALR" else optimizer.stopping_reason
+        )
+    if name == "BCD":
+        if result.failure is None:
+            result.stopping_reason = optimizer.reason
+        # BCD's existing stopping monitor is additional to the shared monitor.
+        for checkpoint in result.checkpoints:
+            previous = [seconds for work, seconds in optimizer.monitoring_history
+                        if work < checkpoint.gradient_work]
+            if previous:
+                checkpoint.training_seconds = max(0.0, checkpoint.training_seconds - previous[-1])
+        result.training_seconds = max(0.0, result.training_seconds - optimizer.extra_monitoring_seconds)
+    directory = output / name.lower() / f"seed_{seed}"
+    result.execution_directory = directory
+    save_run(directory, name.lower(), seed, optimizer, result, settings)
+    print(f"{name} seed {seed}: {result.failure or result.stopping_reason}; saved to {directory}",
+          flush=True)
+    return result
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Train a selected optimizer.", add_help=False)
-    parser.add_argument("-h", "--help", action="store_true")
-    parser.add_argument("--optimizer", type=str.upper, choices=("SALR", "BCD"))
-    args, remaining = parser.parse_known_args(argv)
-    if args.help:
-        if args.optimizer == "SALR":
-            return salr_training_main(["--help"])
-        if args.optimizer == "BCD":
-            return bcd_training_main(["--help"])
-        parser.print_help()
-        return 0
-    if args.optimizer is None:
-        parser.error("--optimizer is required")
-    return (salr_training_main if args.optimizer == "SALR" else bcd_training_main)(remaining)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--optimizer", required=True, type=str.upper,
+                        choices=("SGD", "SAM", "SALR", "BCD", "ALL"))
+    parser.add_argument("--data", type=Path, default=Path("data"))
+    parser.add_argument("--output", type=Path, default=FINAL_RESULTS)
+    parser.add_argument("--bcd-configuration", type=Path, default=FINAL_BCD_CONFIGURATION,
+                        help="Completed v2 BCD best_configuration.json")
+    args = parser.parse_args(argv)
+    names = ("SGD", "SAM", "SALR", "BCD") if args.optimizer == "ALL" else (args.optimizer,)
+    bcd_config = None
+    if "BCD" in names:
+        try:
+            bcd_config = load_bcd_configuration(args.bcd_configuration)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            parser.error(str(error))
+    data = load_data(args.data, include_test=False)
+    if len(data.train_triplets) != N_TRAIN_TRIPLETS:
+        parser.error(f"Expected {N_TRAIN_TRIPLETS} training triplets, got {len(data.train_triplets)}")
+    execution = create_execution(args.output, "final_training", {
+        "optimizers": names, "seeds": SEEDS, "data": str(args.data),
+        "bcd_configuration": str(args.bcd_configuration) if bcd_config else None,
+    })
+    failed = False
+    for name in names:
+        for seed in SEEDS:
+            result = train_final(data, name, seed, execution, bcd_config, args.bcd_configuration)
+            failed |= result.failure is not None or result.selected is None or result.selected_params is None
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ def _json_default(value):
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
-def checkpoint_record(checkpoint, diagnostics, *, include_second_order=False):
+def checkpoint_record(checkpoint, diagnostics, *, include_second_order=False, actual_data_passes=False):
     """Export checkpoint metrics without conflating gradient work with data passes."""
     record = asdict(checkpoint)
     for key in ("function_evaluations", "gradient_evaluations",
@@ -104,7 +104,8 @@ def checkpoint_record(checkpoint, diagnostics, *, include_second_order=False):
         (values["training_data_passes"] for work, updates, values in diagnostics
          if work == checkpoint.gradient_work and updates == checkpoint.updates
          and "training_data_passes" in values),
-        0.0 if checkpoint.updates == 0 and diagnostics else None,
+        checkpoint.data_passes if actual_data_passes else
+        (0.0 if checkpoint.updates == 0 and diagnostics else None),
     )
     return record
 
@@ -139,9 +140,11 @@ def save_run(directory, method, seed, optimizer, result, settings):
         "optimizer": f"{type(optimizer).__module__}:{type(optimizer).__qualname__}",
         "optimizer_settings": asdict(optimizer) if is_dataclass(optimizer) else None,
         "settings": settings,
-        "checkpoints": [checkpoint_record(checkpoint, result.diagnostics, include_second_order=second_order)
+        "checkpoints": [checkpoint_record(checkpoint, result.diagnostics, include_second_order=second_order,
+                                          actual_data_passes=method.lower() in ("sgd", "sam"))
                         for checkpoint in result.checkpoints],
-        "selected": checkpoint_record(result.selected, result.diagnostics, include_second_order=second_order)
+        "selected": checkpoint_record(result.selected, result.diagnostics, include_second_order=second_order,
+                                       actual_data_passes=method.lower() in ("sgd", "sam"))
                     if result.selected is not None else None,
         "selected_checkpoint_index": result.checkpoints.index(result.selected)
                                      if result.selected is not None else None,
@@ -168,6 +171,15 @@ def save_run(directory, method, seed, optimizer, result, settings):
             and values.get("probe_status") != "valid"
             for _, _, values in result.diagnostics
         )
+    elif method.lower() == "sgd":
+        history["diagnostics"] = [
+            {"gradient_work": work, "updates": updates, **{
+                key: values[key] for key in ("learning_rate", "full_gradient_norm",
+                                             "rejected_steps", "loss_work")
+                if key in values
+            }}
+            for work, updates, values in result.diagnostics
+        ]
     if second_order:
         history.update({
             "hessian_evaluations": result.hessian_evaluations,

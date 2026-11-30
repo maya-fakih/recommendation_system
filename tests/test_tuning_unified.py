@@ -225,11 +225,18 @@ class UnifiedTuningTests(unittest.TestCase):
         self.assertFalse(analyze_regularization.select_best_pair(summary)["provisional"])
 
     def test_cli_rejects_missing_optimizers_before_loading_data(self):
-        with patch.object(_regularization, "load_data") as load, \
+        with patch.object(_regularization, "resolve_optimizers", side_effect=ValueError("SAM unavailable")), \
+             patch.object(_regularization, "load_data") as load, \
              contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             tune.main(["--optimizer", "all", "--stage", "regularization"])
         self.assertEqual(error.exception.code, 2)
         load.assert_not_called()
+
+    def test_sgd_and_sam_are_registered_with_fresh_factories(self):
+        self.assertEqual(set(configurations.resolve_optimizers("all")), {"SGD", "SAM", "SALR", "BCD"})
+        for name in ("SGD", "SAM"):
+            self.assertIsNot(configurations.OPTIMIZER_FACTORIES[name](),
+                             configurations.OPTIMIZER_FACTORIES[name]())
 
     def test_registered_optimizer_dispatches_without_runner_changes(self):
         entrypoint = unittest.mock.Mock(return_value=7)

@@ -28,6 +28,40 @@ Each run records the untrained model's losses and validation metrics at zero
 gradient work. This baseline is informational and is not eligible for trained
 checkpoint selection.
 
+The unified final-training entry point supports each candidate or all four:
+
+```powershell
+python -m recommendation_system.train --optimizer SGD
+python -m recommendation_system.train --optimizer SAM
+python -m recommendation_system.train --optimizer SALR
+python -m recommendation_system.train --optimizer BCD
+python -m recommendation_system.train --optimizer all
+```
+
+These commands have not been run as part of this change. They use seeds 616,
+617 and 618, 32 latent factors, regularization (0.001, 0.001), a 256-triplet
+stochastic batch, and monitoring every 5436 triplet-gradient evaluations
+(at the next accepted update). BCD uses full batches. The best trained
+checkpoint is selected by ordinary-validation NDCG@10, with earliest ties.
+Test labels are not used. Each invocation writes a unique directory under
+`results/final_training/executions/final_training/`, containing per-seed
+histories, selected parameters, timing, work and optimizer diagnostics.
+
+SGD uses rate 2, full-gradient tolerance 0.0001 and a 10,872,000 triplet
+gradient-work limit. SAM uses rate 2, radius 1, 100 epochs and a decay factor
+of 0.99 beginning at epoch 50. SALR uses rate 20, step 0.01, 3 ascent and 3
+descent steps, interval 5, up to 500 epochs and validation patience 100
+gradient-equivalent passes after a minimum of 200. BCD uses the stopping
+strategy described below. These are candidate settings: some were selected
+under different regularization and require verification under the common pair.
+
+BCD and `all` require a completed, eligible
+`results/bcd_tuning_v2/best_configuration.json`; they stop before loading
+data if it is missing or lacks three successful seed runs. A selection made
+with provisional regularization remains a candidate. Use `--bcd-configuration PATH` to
+specify another completed v2 selection. A currently running or incomplete
+tuning search must not be used as a completed selection.
+
 ## Ordinary recommendations
 
 After training the selected BCD models, run
@@ -76,11 +110,7 @@ sharpness are recorded in the training diagnostics. A negative sharpness
 estimate or zero median is reported as a numerical failure rather than
 silently substituting a learning rate.
 
-Run `python -m recommendation_system.train --optimizer SALR` to train with seed 616 and the
-same regularization, checkpoint interval, and gradient-work budget as the BCD
-demo. Each execution saves its settings, checkpoint history, diagnostics, and
-selected parameters in a separate directory under `results/salr_demo/`. A
-failed run saves its failure details without a selected model.
+A failed training run saves its failure details without a selected model.
 
 Experiment runs retain structured checkpoint histories, selected parameters,
 configuration and work/timing information; they do not create duplicate text
@@ -137,8 +167,8 @@ and `asymmetric-refinement`. Its coarse stage jointly searches solver, step
 size, and inner iterations; later stages require an eligible prior configuration.
 
 `--stage regularization --optimizer SALR` (or `BCD`) runs that optimizer's
-grid, and `--resume` continues it. `--optimizer all` requires SGD, SAM, SALR,
-and BCD to be registered and reports an error while SGD or SAM is unavailable.
+grid, and `--resume` continues it. SGD and SAM are registered for the common
+regularization grid using their candidate settings.
 The separate regularization analysis labels a pair provisional unless all four
 optimizers are eligible.
 
@@ -150,21 +180,13 @@ stabilization rule (20-pass window, tolerance 1e-6). The common regularization
 grid instead uses seed 616 and a budget of 200 gradient-equivalent passes.
 These settings are not interchangeable.
 
-To integrate SGD or SAM, register its fresh optimizer factory and serializable
-default regularization settings with `register_optimizer` in
-`tuning.configurations`; define its existing search space in `tune.py`.
-Register an argv-taking hyperparameter strategy with
-`register_hyperparameter_tuner` in `tune.py`. The strategy can use `run_seeds`,
-the shared persistence helpers, and `experiments.run`; it should retain its
-optimizer-specific stopping and resume semantics. No placeholder SGD or SAM
-settings are provided.
+SGD and SAM hyperparameter tuning strategies are not registered with the
+unified tuning CLI; their existing experiment scripts remain separate.
 
 ## Block coordinate descent
 
-Run `python -m recommendation_system.train --optimizer BCD` to train the BCD
-demo, and `python -m recommendation_system.evaluation --mode bcd` to evaluate
-its saved models. Use `--solver gd`, `--solver armijo`, or `--solver newton` to
-select a solver.
+Final BCD training uses the solver and block settings from the completed tuning
+selection, not the old demo settings.
 
 `BlockCoordinateDescent` alternates between `P` and the joint `Q/W/b` block.
 Pass one inner optimizer callable for each block; for example, Newton uses the
