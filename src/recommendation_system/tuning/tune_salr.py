@@ -53,8 +53,8 @@ MAX_EPOCHS = 500
 MAX_FULL_GRADIENT_EQUIVALENTS = None
 
 EARLY_STOPPING = EarlyStopping(
-    minimum_passes=50,
-    patience_passes=50,
+    minimum_passes=200,
+    patience_passes=100,
 )
 
 RESULTS_DIR = (
@@ -1062,12 +1062,57 @@ def boundary_configurations(
 # Main tuning procedure
 # ============================================================
 
+def plot_stage(rows, directory, stage):
+    """Save three-seed sensitivity plots; failed configurations remain in CSV."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    summaries = summarize_configurations(rows)
+    eligible = [r for r in summaries if r["eligible"]]
+    if not eligible:
+        return
+    plots = directory / "plots"
+    plots.mkdir(parents=True, exist_ok=True)
+    key = {"01_learning_rate": "learning_rate", "02_probe_step_size": "probe_step_size",
+           "03_probe_count": "ascent_steps", "04_probe_frequency": "probe_interval"}.get(stage)
+    for metric in ("validation_ndcg", "validation_recall", "train_loss", "validation_loss",
+                   "selected_gradient_work", "selected_elapsed_seconds"):
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        if key:
+            groups = {}
+            for r in eligible:
+                group = tuple((k, r[k]) for k in CONFIGURATION_KEYS if k != key and not (key == "ascent_steps" and k == "descent_steps"))
+                groups.setdefault(group, []).append(r)
+            for group, values in groups.items():
+                values.sort(key=lambda r: r[key])
+                ax.errorbar([r[key] for r in values], [r["mean_" + metric] for r in values],
+                            yerr=[r["std_" + metric] for r in values], marker="o", capsize=3,
+                            label=", ".join(f"{k}={v}" for k,v in group))
+            if key in ("learning_rate", "probe_step_size"):
+                ax.set_xscale("log")
+            ax.set_xlabel(key.replace("_", " "))
+            if len(groups) > 1:
+                ax.legend(fontsize=7)
+        else:
+            ax.errorbar(range(1, len(eligible)+1), [r["mean_"+metric] for r in eligible],
+                        yerr=[r["std_"+metric] for r in eligible], fmt="o", capsize=3)
+            ax.set_xlabel("Configuration rank (see summary CSV)")
+        ax.set_ylabel(metric.replace("_", " "))
+        ax.grid(alpha=.25)
+        fig.tight_layout()
+        fig.savefig(plots / (metric + ".png"), dpi=180)
+        plt.close(fig)
+
+
+STAGE_NAMES = ("learning-rate", "probe-step", "probe-count", "probe-frequency", "refinement", "boundary")
+
 def tune_salr(
     data,
     lambda_f: float,
     lambda_w: float,
     output_directory: Path,
     rows: list[dict],
+    stage: str = "all",
 ) -> list[dict]:
 
     completed_stage_rows = []
@@ -1109,6 +1154,12 @@ def tune_salr(
                 completed_stage_rows.append(row)
                 existing.add(key)
 
+        stage_directory = output_directory / stage
+        save_progress(stage_rows, stage_directory)
+        save_json(configurations, stage_directory / "configurations.json")
+        if any(r["eligible"] for r in summarize_configurations(stage_rows)):
+            analyze_results(stage_rows, stage_directory, lambda_f, lambda_w)
+        plot_stage(stage_rows, stage_directory, stage)
         return stage_rows
 
     # --------------------------------------------------------
@@ -1120,9 +1171,12 @@ def tune_salr(
         learning_rate_configurations(),
     )
 
+    if stage == "learning-rate":
+        return rows
+
     top_two = best_configurations(
         stage_one,
-        count=2,
+        count=1,
     )
 
     # --------------------------------------------------------
@@ -1138,6 +1192,9 @@ def tune_salr(
         completed_stage_rows
     )[0]
 
+    if stage == "probe-step":
+        return rows
+
     # --------------------------------------------------------
     # Stage 3: Number of ascent/descent steps
     # --------------------------------------------------------
@@ -1150,6 +1207,9 @@ def tune_salr(
     best = best_configurations(
         completed_stage_rows
     )[0]
+
+    if stage == "probe-count":
+        return rows
 
     # --------------------------------------------------------
     # Stage 4: Probe frequency
@@ -1164,18 +1224,24 @@ def tune_salr(
         completed_stage_rows
     )[0]
 
+    if stage == "probe-frequency":
+        return rows
+
     # --------------------------------------------------------
     # Stage 5: Local refinement
     # --------------------------------------------------------
 
     execute(
         "05_refinement",
-        refinement_configurations(best),
+        [extract_configuration(best), *refinement_configurations(best)],
     )
 
     best = best_configurations(
         completed_stage_rows
     )[0]
+
+    if stage == "refinement":
+        return rows
 
     # --------------------------------------------------------
     # Stage 6: Investigate search boundaries
@@ -1183,10 +1249,10 @@ def tune_salr(
 
     execute(
         "06_boundary",
-        boundary_configurations(
+        [extract_configuration(best), *boundary_configurations(
             best,
             completed_stage_rows,
-        ),
+        )],
     )
 
     return rows
@@ -1289,6 +1355,7 @@ def analyze_results(
         }
 
     report = {
+        "provisional": load_json((output_directory.parent if output_directory.name[:2].isdigit() else output_directory) / "configurations.json").get("provisional", False),
         "optimizer": "SALR",
 
         "lambda_f": lambda_f,
@@ -1481,15 +1548,20 @@ def main() -> int:
         help="Resume an interrupted tuning experiment.",
     )
 
+    parser.add_argument("--stage", choices=(*STAGE_NAMES, "all"), default="learning-rate")
+    parser.add_argument("--provisional", action="store_true",
+                        help="Use the preliminary SALR-specific pair (0.001, 0.002).")
     args = parser.parse_args()
 
-    lambda_f, lambda_w = load_regularization(
-        args.regularization
-    )
+    lambda_f, lambda_w = ((0.001, 0.002) if args.provisional
+                          else load_regularization(args.regularization))
 
     output_directory = args.output
+    if args.provisional and output_directory == RESULTS_DIR:
+        output_directory = RESULTS_DIR.with_name("salr_tuning_provisional")
 
     manifest = {
+        "provisional": args.provisional,
         "optimizer": "SALR",
 
         "lambda_f": lambda_f,
@@ -1645,6 +1717,7 @@ def main() -> int:
         lambda_w=lambda_w,
         output_directory=output_directory,
         rows=rows,
+        stage=args.stage,
     )
 
     analyze_results(
