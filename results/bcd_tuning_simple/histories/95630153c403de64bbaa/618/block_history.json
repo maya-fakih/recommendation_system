@@ -1,0 +1,410 @@
+[
+  {
+    "updates": 1,
+    "block": "P",
+    "gradient_work": 21744,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 2,
+    "block": "QWB",
+    "gradient_work": 43488,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 3,
+    "block": "P",
+    "gradient_work": 65232,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 4,
+    "block": "QWB",
+    "gradient_work": 86976,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 5,
+    "block": "P",
+    "gradient_work": 108720,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 6,
+    "block": "QWB",
+    "gradient_work": 130464,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 7,
+    "block": "P",
+    "gradient_work": 152208,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 8,
+    "block": "QWB",
+    "gradient_work": 173952,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 9,
+    "block": "P",
+    "gradient_work": 195696,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 10,
+    "block": "QWB",
+    "gradient_work": 217440,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 11,
+    "block": "P",
+    "gradient_work": 239184,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 12,
+    "block": "QWB",
+    "gradient_work": 260928,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 13,
+    "block": "P",
+    "gradient_work": 282672,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 14,
+    "block": "QWB",
+    "gradient_work": 304416,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 15,
+    "block": "P",
+    "gradient_work": 326160,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 16,
+    "block": "QWB",
+    "gradient_work": 347904,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 17,
+    "block": "P",
+    "gradient_work": 369648,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 18,
+    "block": "QWB",
+    "gradient_work": 391392,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 19,
+    "block": "P",
+    "gradient_work": 413136,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 20,
+    "block": "QWB",
+    "gradient_work": 434880,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 21,
+    "block": "P",
+    "gradient_work": 456624,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 22,
+    "block": "QWB",
+    "gradient_work": 478368,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 23,
+    "block": "P",
+    "gradient_work": 500112,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 24,
+    "block": "QWB",
+    "gradient_work": 521856,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 25,
+    "block": "P",
+    "gradient_work": 543600,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 26,
+    "block": "QWB",
+    "gradient_work": 565344,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 27,
+    "block": "P",
+    "gradient_work": 587088,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 28,
+    "block": "QWB",
+    "gradient_work": 608832,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 29,
+    "block": "P",
+    "gradient_work": 630576,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 30,
+    "block": "QWB",
+    "gradient_work": 652320,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 31,
+    "block": "P",
+    "gradient_work": 674064,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 32,
+    "block": "QWB",
+    "gradient_work": 695808,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 33,
+    "block": "P",
+    "gradient_work": 717552,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 34,
+    "block": "QWB",
+    "gradient_work": 739296,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 35,
+    "block": "P",
+    "gradient_work": 761040,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 36,
+    "block": "QWB",
+    "gradient_work": 782784,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 37,
+    "block": "P",
+    "gradient_work": 804528,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 38,
+    "block": "QWB",
+    "gradient_work": 826272,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 39,
+    "block": "P",
+    "gradient_work": 848016,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 40,
+    "block": "QWB",
+    "gradient_work": 869760,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 41,
+    "block": "P",
+    "gradient_work": 891504,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 42,
+    "block": "QWB",
+    "gradient_work": 913248,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 43,
+    "block": "P",
+    "gradient_work": 934992,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 44,
+    "block": "QWB",
+    "gradient_work": 956736,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 45,
+    "block": "P",
+    "gradient_work": 978480,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 46,
+    "block": "QWB",
+    "gradient_work": 1000224,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 47,
+    "block": "P",
+    "gradient_work": 1021968,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 48,
+    "block": "QWB",
+    "gradient_work": 1043712,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 49,
+    "block": "P",
+    "gradient_work": 1065456,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 50,
+    "block": "QWB",
+    "gradient_work": 1087200,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 51,
+    "block": "P",
+    "gradient_work": 1108944,
+    "accepted": true,
+    "inner_iterations": 3,
+    "stopping_reason": "max_iterations"
+  }
+]

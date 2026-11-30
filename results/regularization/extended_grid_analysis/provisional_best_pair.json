@@ -1,0 +1,25 @@
+{
+    "lambda_f": 0.0005,
+    "lambda_w": 0.001,
+    "mean_validation_ndcg": 0.1400993550443273,
+    "mean_validation_recall": 0.2396694214876033,
+    "mean_validation_loss": 0.5485348350496956,
+    "optimizers": "BCD",
+    "provisional": true,
+    "boundary_analysis": {
+        "lambda_f": {
+            "position": "interior",
+            "suggested_refinement": [
+                0.00031622776601683794,
+                0.0007071067811865475
+            ]
+        },
+        "lambda_w": {
+            "position": "interior",
+            "suggested_refinement": [
+                0.0007071067811865475,
+                0.001414213562373095
+            ]
+        }
+    }
+}

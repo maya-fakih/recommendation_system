@@ -1,0 +1,15 @@
+{
+  "command": "final_training",
+  "arguments": {
+    "optimizers": [
+      "BCD"
+    ],
+    "seeds": [
+      616,
+      617,
+      618
+    ],
+    "data": "data",
+    "bcd_configuration": "results\\bcd_tuning_simple\\best_configuration.json"
+  }
+}

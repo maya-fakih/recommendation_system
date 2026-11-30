@@ -1,0 +1,13 @@
+{
+  "solver": "gd",
+  "p": {
+    "learning_rate": 10,
+    "max_iterations": 1,
+    "tolerance": 1e-05
+  },
+  "qwb": {
+    "learning_rate": 10,
+    "max_iterations": 1,
+    "tolerance": 1e-05
+  }
+}

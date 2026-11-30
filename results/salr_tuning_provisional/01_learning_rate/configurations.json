@@ -1,0 +1,44 @@
+[
+  {
+    "learning_rate": 0.1,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 1.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 5.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 10.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 50.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  }
+]

@@ -1,0 +1,298 @@
+[
+  {
+    "updates": 1,
+    "block": "P",
+    "gradient_work": 10872,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 2,
+    "block": "QWB",
+    "gradient_work": 21744,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 3,
+    "block": "P",
+    "gradient_work": 32616,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 4,
+    "block": "QWB",
+    "gradient_work": 43488,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 5,
+    "block": "P",
+    "gradient_work": 54360,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 6,
+    "block": "QWB",
+    "gradient_work": 65232,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 7,
+    "block": "P",
+    "gradient_work": 76104,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 8,
+    "block": "QWB",
+    "gradient_work": 86976,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 9,
+    "block": "P",
+    "gradient_work": 97848,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "max_iterations"
+  },
+  {
+    "updates": 10,
+    "block": "QWB",
+    "gradient_work": 108720,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 11,
+    "block": "P",
+    "gradient_work": 119592,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 12,
+    "block": "QWB",
+    "gradient_work": 130464,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 13,
+    "block": "P",
+    "gradient_work": 141336,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 14,
+    "block": "QWB",
+    "gradient_work": 152208,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 15,
+    "block": "P",
+    "gradient_work": 163080,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 16,
+    "block": "QWB",
+    "gradient_work": 173952,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 17,
+    "block": "P",
+    "gradient_work": 184824,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 18,
+    "block": "QWB",
+    "gradient_work": 195696,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 19,
+    "block": "P",
+    "gradient_work": 206568,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 20,
+    "block": "QWB",
+    "gradient_work": 217440,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 21,
+    "block": "P",
+    "gradient_work": 228312,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 22,
+    "block": "QWB",
+    "gradient_work": 239184,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 23,
+    "block": "P",
+    "gradient_work": 250056,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 24,
+    "block": "QWB",
+    "gradient_work": 260928,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 25,
+    "block": "P",
+    "gradient_work": 271800,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 26,
+    "block": "QWB",
+    "gradient_work": 282672,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 27,
+    "block": "P",
+    "gradient_work": 293544,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 28,
+    "block": "QWB",
+    "gradient_work": 304416,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 29,
+    "block": "P",
+    "gradient_work": 315288,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 30,
+    "block": "QWB",
+    "gradient_work": 326160,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 31,
+    "block": "P",
+    "gradient_work": 337032,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 32,
+    "block": "QWB",
+    "gradient_work": 347904,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 33,
+    "block": "P",
+    "gradient_work": 358776,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 34,
+    "block": "QWB",
+    "gradient_work": 369648,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 35,
+    "block": "P",
+    "gradient_work": 380520,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 36,
+    "block": "QWB",
+    "gradient_work": 391392,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  },
+  {
+    "updates": 37,
+    "block": "P",
+    "gradient_work": 402264,
+    "accepted": true,
+    "inner_iterations": 1,
+    "stopping_reason": "gradient_tolerance"
+  }
+]

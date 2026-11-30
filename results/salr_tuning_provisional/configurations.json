@@ -1,0 +1,52 @@
+{
+  "provisional": true,
+  "optimizer": "SALR",
+  "lambda_f": 0.001,
+  "lambda_w": 0.002,
+  "seeds": [
+    616,
+    617,
+    618
+  ],
+  "learning_rates": [
+    0.1,
+    1.0,
+    5.0,
+    10.0,
+    20.0,
+    50.0
+  ],
+  "probe_step_sizes": [
+    0.001,
+    0.005,
+    0.01,
+    0.05
+  ],
+  "probe_counts": [
+    1,
+    3,
+    5
+  ],
+  "probe_intervals": [
+    1,
+    2,
+    5,
+    10
+  ],
+  "base_configuration": {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 1,
+    "descent_steps": 1,
+    "probe_interval": 2
+  },
+  "max_epochs": 500,
+  "max_full_gradient_equivalents": null,
+  "training_rule": {
+    "type": "validation_patience",
+    "minimum_passes": 200,
+    "patience_passes": 100,
+    "maximum_epochs": 500
+  },
+  "data_directory": "C:\\Users\\layla\\University\\AUB\\Advanced Optimization Techniques\\projects\\project2\\recommendation_system\\data"
+}

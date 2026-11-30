@@ -1,0 +1,21 @@
+{
+  "solver": "newton",
+  "p": {
+    "alpha_0": 1,
+    "max_iterations": 3,
+    "tolerance": 1e-05,
+    "c": 0.0001,
+    "beta": 0.5,
+    "max_backtracks": 50
+  },
+  "qwb": {
+    "alpha_0": 1,
+    "max_iterations": 3,
+    "tolerance": 1e-05,
+    "c": 0.0001,
+    "beta": 0.5,
+    "max_backtracks": 50,
+    "cg_tolerance": 0.001,
+    "max_cg_iterations": 50
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "number_of_configurations": 3,
+  "eligible_configurations": 3,
+  "total_runs": 9,
+  "successful_runs": 9,
+  "failed_runs": 0,
+  "total_gradient_work": 14206492,
+  "total_gradient_evaluations": 56089,
+  "total_training_seconds": 385.4965062996489,
+  "total_elapsed_seconds": 627.5330580999143
+}

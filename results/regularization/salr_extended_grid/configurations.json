@@ -1,0 +1,128 @@
+{
+    "seed": 616,
+    "n_train_triplets": 5436,
+    "work_interval": 5436,
+    "max_full_gradient_equivalents": 200,
+    "max_gradient_work": 1087200,
+    "lambda_f_values": [
+        0.0001,
+        0.001,
+        0.01
+    ],
+    "lambda_w_values": [
+        0.0001,
+        0.001,
+        0.01
+    ],
+    "regularization_pairs": [
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.01
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.01
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.01
+        }
+    ],
+    "optimizers": {
+        "BCD": {
+            "inner_solver": "Armijo",
+            "max_sweeps": 200,
+            "p_optimizer_settings": {
+                "alpha_0": 100.0,
+                "c": 0.0001,
+                "beta": 0.5,
+                "tolerance": 1e-05,
+                "max_iterations": 3
+            },
+            "qwb_optimizer_settings": {
+                "alpha_0": 100.0,
+                "c": 0.0001,
+                "beta": 0.5,
+                "tolerance": 1e-05,
+                "max_iterations": 3
+            }
+        },
+        "SALR": {
+            "learning_rate": 1.0,
+            "probe_step_size": 0.01,
+            "ascent_steps": 1,
+            "descent_steps": 1,
+            "probe_interval": 2,
+            "max_epochs": 200
+        }
+    },
+    "checkpoint_selection": "highest ordinary-validation NDCG@10",
+    "checkpoint_tie_breaker": "earliest checkpoint",
+    "regularization_selection": "highest mean ordinary-validation NDCG@10",
+    "regularization_tie_breaker": "lowest mean validation loss",
+    "active_optimizers": [
+        "SALR"
+    ],
+    "active_pairs": [
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.0001,
+            "lambda_w": 0.01
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.001,
+            "lambda_w": 0.01
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.0001
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.001
+        },
+        {
+            "lambda_f": 0.01,
+            "lambda_w": 0.01
+        }
+    ]
+}

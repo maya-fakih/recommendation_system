@@ -1,0 +1,19 @@
+{
+  "solver": "armijo",
+  "p": {
+    "alpha_0": 100,
+    "max_iterations": 1,
+    "tolerance": 1e-05,
+    "c": 0.0001,
+    "beta": 0.5,
+    "max_backtracks": 50
+  },
+  "qwb": {
+    "alpha_0": 100,
+    "max_iterations": 1,
+    "tolerance": 1e-05,
+    "c": 0.0001,
+    "beta": 0.5,
+    "max_backtracks": 50
+  }
+}

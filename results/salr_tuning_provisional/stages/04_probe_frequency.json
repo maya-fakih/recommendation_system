@@ -1,0 +1,30 @@
+[
+  {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 3,
+    "descent_steps": 3,
+    "probe_interval": 1
+  },
+  {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 3,
+    "descent_steps": 3,
+    "probe_interval": 2
+  },
+  {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 3,
+    "descent_steps": 3,
+    "probe_interval": 5
+  },
+  {
+    "learning_rate": 20.0,
+    "probe_step_size": 0.01,
+    "ascent_steps": 3,
+    "descent_steps": 3,
+    "probe_interval": 10
+  }
+]

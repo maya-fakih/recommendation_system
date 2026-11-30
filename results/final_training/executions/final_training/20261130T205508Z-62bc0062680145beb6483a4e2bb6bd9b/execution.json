@@ -1,0 +1,15 @@
+{
+  "command": "final_training",
+  "arguments": {
+    "optimizers": [
+      "SALR"
+    ],
+    "seeds": [
+      616,
+      617,
+      618
+    ],
+    "data": "data",
+    "bcd_configuration": null
+  }
+}

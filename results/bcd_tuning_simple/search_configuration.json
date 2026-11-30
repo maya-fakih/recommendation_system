@@ -1,0 +1,61 @@
+{
+  "search_version": 3,
+  "stabilization_window": 20,
+  "stabilization_tolerance": 1e-06,
+  "lambda_f": 0.001,
+  "lambda_w": 0.001,
+  "provisional": true,
+  "seeds": [
+    616,
+    617,
+    618
+  ],
+  "minimum": 50,
+  "patience": 50,
+  "max_sweeps": 1000,
+  "monitoring_interval": 5436,
+  "solver": "all",
+  "stage": "all",
+  "smoke": false,
+  "spaces": {
+    "gd": [
+      [
+        10
+      ],
+      [
+        1,
+        3,
+        10
+      ]
+    ],
+    "armijo": [
+      [
+        100
+      ],
+      [
+        1,
+        3,
+        10
+      ]
+    ],
+    "newton": [
+      [
+        1
+      ],
+      [
+        1,
+        3,
+        10
+      ]
+    ]
+  },
+  "data_hashes": {
+    "evaluation.csv": "9cca3ad154b493534d0b6ee7e1db36f4b3aea11f521f312d4fe3887ffeea5f9d",
+    "product_features.npz": "ba81283cb85de46e0fee56bebca420891c0c9047d4e256c97c8d91d3a0a1fb37",
+    "products.csv": "ba296df12681631ac6e9d78409cff219e89fafb41ace3d19b667f9b87d2fc50b",
+    "train.csv": "7beff817b9ad2af7f4a482d4b5f358de2902ae25a28fbf76e2f976edc1c07894",
+    "train_triplets.csv": "c679e060933807dff8a6c773bd1397f4b2263542f24e151a590ef60637a5a644",
+    "validation.csv": "36c7154791071e9ed534b61211fa3d69bd7d78309f5ee99966ce866f7b4b0ab8",
+    "validation_triplets.csv": "f9df24c1aa5c3992ec7f39da161e81db0e8d356a03c5d5741eaeb4e37925fc6a"
+  }
+}
