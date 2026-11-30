@@ -33,6 +33,27 @@ a configured `Optimizer`. Pass its import path to the evaluator. Repeat
 python evaluate_training.py --optimizer sgd=your_module:make_sgd
 ```
 
+## Block coordinate descent
+
+`BlockCoordinateDescent` alternates between `P` and the joint `Q/W/b` block.
+Pass one inner optimizer callable for each block; for example, Newton uses the
+provided block Hessian for `P` and Hessian-vector products for `Q/W/b`:
+
+```python
+from recommendation_system.optimizers.BCD import BlockCoordinateDescent
+from recommendation_system.optimizers.newton import newton
+
+optimizer = BlockCoordinateDescent(
+    p_optimizer=newton,
+    qwb_optimizer=newton,
+    max_sweeps=10,
+)
+```
+
+The BCD inner-optimizer interface also has adapters for fixed-step and Armijo
+gradient descent. See `BlockCoordinateDescent` for the callback and settings
+contract.
+
 The evaluator writes a JSON history and, when validation selects a checkpoint,
 a NumPy `.npz` with arrays `P`, `Q`, `W`, and `b` under
 `results/training_data/`. Use the name `salr` and the diagnostic key

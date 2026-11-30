@@ -34,6 +34,11 @@ class CountedObjective:
         self.hessian_triplet_work = 0
         self.hvp_triplet_work = 0
 
+    @property
+    def objective(self) -> PairwiseObjective:
+        """Return the wrapped objective for optimizer-specific derivatives."""
+        return self._objective
+
     def loss(self, params: Parameters, triplets: np.ndarray) -> float:
         loss = self._objective.loss(params, triplets)
         if not np.isfinite(loss):
