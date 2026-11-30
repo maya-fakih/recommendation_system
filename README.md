@@ -1,34 +1,441 @@
-# Product recommendation
+# ENMG 616 Product Recommendation
 
-ENMG 616 project on hybrid matrix factorization for product recommendation.
+This repository contains an experimental product recommendation system built
+around hybrid matrix factorization. This guide describes the checked-in
+implementation and the saved result layout; it distinguishes working commands
+from experiments whose current scripts are incomplete.
 
-## Setup
+## 1. Project Overview
 
-From the repository root, with Python 3.10+, Make, curl, and unzip installed:
+The project ranks products for users from historical reviews and product text.
+For user \(u\) and product \(i\), the model combines a user vector \(p_u\), an
+ordinary-product interaction vector \(q_i\), a learned text projection \(Wz_i\),
+and an item bias \(b_i\):
 
-```sh
-make install
-make setup_data
-source ../recommendation-system-venv/bin/activate
+\[
+s(u,i)=p_u^\mathsf{T}(q_i+Wz_i)+b_i.
+\]
+
+Cold-start products have no learned \(q_i\) or \(b_i\); their score uses the
+projected text features. Training minimizes a regularized pairwise logistic
+loss over positive-versus-comparison triplets.
+
+| Method | Implementation |
+| --- | --- |
+| SGD | Mini-batch stochastic gradient descent, with optional experimental line searches in the SGD package. |
+| SAM | Computes a sharpness perturbation from each mini-batch, then applies the perturbed gradient to the original parameters. |
+| SALR | Uses local ascent/descent sharpness probes to adapt the mini-batch learning rate relative to historical median sharpness. |
+| BCD | Alternates full-training-triplet solves for user factors `P` and the coupled product/text/bias block `Q/W/b`; supports GD, Armijo and damped Newton. |
+
+## 2. Repository Structure
+
+The following is the current layout, not a proposed target architecture:
+
+```text
+recommendation_system/
+├── configs/                         # YAML settings and SGD sweep grids
+├── data/                            # Downloaded inputs; ignored by Git
+├── experiments/
+│   ├── sam/                         # SAM decay and regularization experiments
+│   └── sgd/                         # SGD training and sweep entry points
+├── figures/                         # Existing generated plots
+├── results/                         # Existing and future run outputs; ignored by Git
+├── src/recommendation_system/
+│   ├── data.py                      # Dataset loading; test relevance is opt-in
+│   ├── evaluation.py                # Ranking metrics, baselines, selected-model evaluation
+│   ├── experiments.py               # Initialization, monitoring and validation checkpoint selection
+│   ├── model.py / objective.py      # Hybrid scores, pairwise loss and derivatives
+│   ├── optimizer.py                 # Shared optimizer and counted-work interfaces
+│   ├── sam.py                       # SAM implementation
+│   ├── sgd/                         # SGD and line-search implementations
+│   ├── optimizers/SALR/             # SALR implementation
+│   ├── optimizers/BCD/              # BCD implementation and legacy factories
+│   ├── tuning/configurations.py     # Optimizer registry and shared settings
+│   ├── tuning/analyze_regularization.py
+│   ├── tune.py                      # SALR/BCD and common-regularization tuning CLI
+│   ├── train.py                     # Unified final-training CLI
+│   ├── plots.py                     # Tuning, final-training and evaluation plots
+│   ├── ordinary_recommendation.py   # Legacy BCD-demo recommendations
+│   └── cold_start_recommendation.py # Legacy BCD-demo cold-start recommendations
+├── tests/                           # Unit and integration tests
+├── Makefile                         # POSIX Make helpers, including SGD sweep targets
+└── pyproject.toml                   # Package metadata and dependencies
+```
+
+There is no checked-in shared `evaluate_training.py` under `experiments/`.
+The SGD and SAM experiment scripts currently import it, so those scripts fail
+at startup in this checkout; see [Hyperparameter Tuning](#7-hyperparameter-tuning).
+
+## 3. Installation and Setup
+
+Python 3.10 or later is required. From the repository root in Windows
+PowerShell:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
+The project dependencies, including pytest, are declared in `pyproject.toml`.
+If script execution policy prevents activating the environment, call
+`.\.venv\Scripts\python.exe` instead of `python` in the commands below.
+
+Download and unpack the course data using PowerShell:
+
+```powershell
+$archive = Join-Path $env:TEMP 'recommendation-system-data.zip'
+$staging = Join-Path $env:TEMP ('recommendation-system-data-' + [guid]::NewGuid())
+Invoke-WebRequest `
+  -Uri 'https://github.com/maya-fakih/recommendation_system/releases/download/course-data-v1/data.zip' `
+  -OutFile $archive
+Expand-Archive -Path $archive -DestinationPath $staging
+New-Item -ItemType Directory -Force data | Out-Null
+$files = @(
+  'validation.csv', 'products.csv', 'train_triplets.csv',
+  'validation_triplets.csv', 'test.csv', 'train.csv',
+  'evaluation.csv', 'product_features.npz'
+)
+foreach ($file in $files) {
+  Copy-Item (Join-Path $staging "data\$file") (Join-Path 'data' $file)
+}
+```
+
+The archive and `Makefile` identify the expected eight files. Do not commit the
+downloaded data. On systems with Make, curl and unzip, `make install` and
+`make setup_data` are the corresponding repository helpers; the Makefile uses
+POSIX shell and a `bin/python` virtual-environment path, so the PowerShell
+commands above are the Windows-native alternative.
+
+## 4. Verification and Tests
+
+With the environment active and data installed, run either test runner:
+
+```powershell
+python -m pytest -q
 python -m unittest discover -s tests -v
 ```
 
-`make install` creates `../recommendation-system-venv` and installs the editable
-package and dependencies declared in `pyproject.toml`. `make setup_data` downloads
-the published `course-data-v1` archive and places its eight dataset files in
-`data/`. Rerunning it refreshes those files.
+Some tests load the training and validation portions of the dataset. The
+Hessian verification module also runs numerical checks when imported. Training
+and tuning use `load_data(..., include_test=False)`; only final evaluation
+explicitly loads test relevance.
 
-## Training
+## 5. Initial Recommendation Baselines
 
-See [TASKS.md](TASKS.md) for optimizer ownership and references. Build the shared
-model from `load_data("data")`, construct a `PairwiseObjective`, then pass it and
-an optimizer instance to `recommendation_system.experiments.run`. Use the same
-seeds and gradient-work checkpoint interval when comparing optimizers.
-Each run records the untrained model's losses and validation metrics at zero
-gradient work. This baseline is informational and is not eligible for trained
-checkpoint selection.
+The baseline evaluator compares:
 
-The unified final-training entry point supports each candidate or all four:
+* **Popularity:** ranks ordinary products by positive training-review count.
+* **Random:** averages randomly ordered ordinary catalogs (default 1,000 repeats,
+  seed 616).
+* **Description similarity:** scores cold-validation products by cosine
+  similarity to each user's mean positive-review text vector.
+
+Run all baselines, or an individual method:
+
+```powershell
+python -m recommendation_system.evaluation --mode baseline
+python -m recommendation_system.evaluation --mode baseline --baseline popularity
+python -m recommendation_system.evaluation --mode baseline --baseline random
+python -m recommendation_system.evaluation --mode baseline --baseline description
+```
+
+Add `--user 12` to print recommendations for just customer 12; omit it to print
+all customers. Add `--seed 616` to change the random baseline seed. Validation
+CSV files are written to `results/baselines/` (`popularity_validation.csv`,
+`random_validation.csv`, `random_stability.csv`, and
+`description_validation.csv`). A timestamped text report is also written in
+`results/`. Existing baseline outputs are present in this checkout.
+
+Next, review the validation baseline CSVs and plots before comparing tuned
+models. The baseline outputs are also regenerated as part of selected-model
+final evaluation, for both validation and test splits.
+
+## 6. Regularization Tuning
+
+The common grid contains 49 \((\lambda_f,\lambda_w)\) pairs formed from
+`1e-4`, `2e-4`, `5e-4`, `1e-3`, `2e-3`, `5e-3` and `1e-2`. Each optimizer/pair
+run uses seed 616 and a budget of 200 gradient-equivalent full-data passes.
+This is a one-seed screening experiment, not a three-seed final comparison.
+Tuning loads training and validation data only.
+
+Run one optimizer or all four:
+
+```powershell
+python -m recommendation_system.tune --optimizer SGD --stage regularization --output results\regularization\sgd_grid
+python -m recommendation_system.tune --optimizer SAM --stage regularization --output results\regularization\sam_grid
+python -m recommendation_system.tune --optimizer SALR --stage regularization --output results\regularization\salr_grid
+python -m recommendation_system.tune --optimizer BCD --stage regularization --output results\regularization\bcd_grid
+python -m recommendation_system.tune --optimizer all --stage regularization --output results\regularization\common_all
+```
+
+The all-optimizer run is the intended route to a common selection. It evaluates
+each pair with all four methods. Do not use the same nonempty output directory
+for a fresh run. To continue an interrupted run, pass its original output path
+and `--resume`:
+
+```powershell
+python -m recommendation_system.tune --optimizer all --stage regularization --output results\regularization\common_all --resume
+```
+
+Resume reads the source and writes a new sibling directory named
+`common_all_resume_<id>`; subsequent resumes must use that continuation path.
+Do not resume an actively changing run.
+
+Analyze one combined results directory:
+
+```powershell
+python -m recommendation_system.tuning.analyze_regularization --input results\regularization\common_all --output results\regularization\common_all_analysis
+```
+
+The analyzer writes `configuration_summary.csv`, either
+`selected_pair.json` or `provisional_best_pair.json`, and optimizer/common
+heatmaps under `plots/`. A pair is complete only when every optimizer active
+in the supplied inputs succeeded for that pair at seed 616. The selection
+maximizes mean ordinary-validation NDCG@10, then prefers lower validation loss.
+It is **official** only if the complete input includes SGD, SAM, SALR and BCD;
+otherwise it is provisional. The analyzer rejects duplicate optimizer/pair/seed
+records, so do not pass overlapping result directories.
+
+Previously saved directories include several optimizer-specific and partial
+regularization searches under `results/regularization/`. A partial or
+single-optimizer result cannot establish an official common pair. Once the
+analysis produces `selected_pair.json`, use it as the regularization input for
+official SALR/BCD tuning where requested. Then inspect the heatmaps and proceed
+to hyperparameter tuning.
+
+## 7. Hyperparameter Tuning
+
+### SGD
+
+The checked-in SGD sweep definitions are:
+
+* `configs/sgd_experiments.yaml`: rates `0.01`, `0.03`, `0.1`, `0.3`, `1.0`,
+  200 epochs, regularization `(0.001, 0.001)`.
+* `configs/sgd_experiments_v2.yaml`: rates `1`, `2`, `3`, plus minibatch,
+  full and sampled line-search comparisons; up to 1,000 epochs with gradient
+  tolerance `1e-4`.
+
+The intended sweep commands are:
+
+```powershell
+python -m experiments.sgd.sweep
+python -m experiments.sgd.sweep --sweep configs/sgd_experiments_v2.yaml --results results/sgd/sweep_v2
+```
+
+The first writes under `results/sgd/sweep`; the second under
+`results/sgd/sweep_v2`. Runs save JSON histories and selected `.npz` parameters
+under each configuration's `training_data/`, plus per-seed plots and
+`summary.json`. The sweep script recognizes completed matching runs if it is
+rerun with unchanged configuration; it does not expose a `--resume` flag.
+Inspect `summary.json` and compare `mean_ndcg` (and each run's selected
+checkpoint) to choose a candidate. The existing selected SGD candidate uses
+learning rate 2.
+
+**Current limitation:** both the checked-in SGD sweep and training modules
+import `evaluate_training`, which is absent from this repository. In this
+checkout, the commands above terminate with `ModuleNotFoundError` before
+training. The unified `recommendation_system.tune` CLI also has no SGD
+hyperparameter strategy; `--stage hyperparameters` for SGD reports that no
+strategy is registered. SGD regularization screening is available separately
+through Section 6. The selected candidate values below are included for final
+training, but the missing SGD sweep dependency must be restored before
+reproducing the SGD search locally.
+
+### SAM
+
+`experiments/sam/decay.py` compares a constant-rate control with delayed
+exponential learning-rate decay, using learning rate 2, radius 1, 100 epochs
+by default, and seeds 616, 617 and 618. It tests decay starts 40 or 50 and
+factors 0.99, 0.98 or 0.95. Its default output is `local_results/sam/decay`;
+pass a new empty directory to `--output` to keep runs separate:
+
+```powershell
+python -m experiments.sam.decay --data data --output results\sam\decay
+```
+
+It records per-run histories and parameters, `runs.csv` and a schedule-ranked
+`summary.json`. The script refuses a nonempty output directory and has no
+resume option. The selected candidate used for final training is learning rate
+2, radius 1, decay start 50, factor 0.99 and 100 epochs.
+
+`experiments/sam/regularization.py` is a separate five-pair regularization
+screen (three seeds, default 100 epochs, learning rate 2 and radius 0.05).
+Its command is:
+
+```powershell
+python -m experiments.sam.regularization --data data --output results\sam\regularization
+```
+
+It writes per-run histories and parameters plus `summary.json`; it will reject
+an output containing earlier runs and has no resume option. This experiment's
+radius and regularization settings are not the final candidate settings.
+
+**Current limitation:** both SAM scripts also import the absent
+`evaluate_training` module and therefore fail at startup in this checkout.
+SAM is registered for common regularization screening, but no SAM
+hyperparameter tuner is registered with `recommendation_system.tune`. The
+selected schedule candidate is available from the `sam-results` report branch;
+the checked-in decay experiment has not been made self-contained.
+
+### SALR
+
+The unified tuner supports stages in this order:
+
+1. `learning-rate`
+2. `probe-step`
+3. `probe-count`
+4. `probe-frequency`
+5. `refinement`
+6. `boundary`
+
+The search includes rates `0.1`, `1`, `5`, `10`, `20`, `50`; probe steps
+`0.001`, `0.005`, `0.01`, `0.05`; counts `1`, `3`, `5`; and intervals `1`,
+`2`, `5`, `10`, followed by local refinement/boundary checks. Each
+configuration uses seeds 616, 617 and 618, 500 maximum epochs, no fixed
+gradient-work budget, and validation early stopping after at least 200
+gradient-equivalent passes with patience 100 passes.
+
+Run all stages with the explicit provisional pair:
+
+```powershell
+python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --provisional --output results\salr_tuning_provisional_new
+```
+
+Or, after the common-pair analysis is official, supply its file:
+
+```powershell
+python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --regularization results\regularization\common_all_analysis\selected_pair.json --output results\salr_tuning_official
+```
+
+The standalone `probe-count` experiment is intentionally provisional and fixes
+rate 20, probe step 0.01, interval 2, counts `(1,1)`, `(3,3)`, `(5,5)`, and
+regularization `(0.001, 0.002)`. For example:
+
+```powershell
+python -m recommendation_system.tune --optimizer SALR --stage probe-count --provisional --output results\salr_probe_count
+```
+
+The default SALR tuning output is `results/salr_tuning`; provisional defaults
+to `results/salr_tuning_provisional`. Each run writes an `all_runs.csv` and
+`all_runs.json`, configuration summary, `best_configuration.json`, tuning cost,
+per-run histories/parameters, stage plans and stage plots. The best
+configuration is ranked by mean ordinary-validation NDCG@10 across the three
+seeds, with validation loss as tie-breaker. Inspect the root summary and
+`best_configuration.json` before using its candidate in final training.
+
+To resume, pass the same output path and `--resume`:
+
+```powershell
+python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --provisional --output results\salr_tuning_provisional_new --resume
+```
+
+The continuation is written to a new sibling path printed by the command; use
+that path on the next resume. Individual later stages require saved stage plans
+or completed prerequisite stages. Do not change settings while resuming or
+resume a running directory.
+
+### BCD
+
+The unified BCD tuner proceeds through `coarse`, `refinement`, two rounds of
+`boundary`, `asymmetric`, `sensitivity`, then `asymmetric-refinement`. The
+coarse grid covers:
+
+| Solver | Step values | Inner iterations |
+| --- | --- | --- |
+| GD | `0.1, 1, 10, 50, 100, 200, 500` | `1, 3, 5, 10, 20` |
+| Armijo | `1, 10, 50, 100, 200, 500` | `1, 3, 5, 10, 20` |
+| Newton | `0.1, 0.25, 0.5, 0.75, 1` | `1, 3, 5, 10` |
+
+Later stages refine step and iteration settings, test asymmetric `P` and
+`Q/W/b` settings, and vary tolerances, line-search and conjugate-gradient
+parameters. The tuner uses at most 1,000 sweeps, a minimum of 50
+gradient-equivalent passes, validation patience of 50 passes, and objective
+stabilization over 20 passes at tolerance `1e-6`.
+
+Run the complete search with the current provisional regularization result:
+
+```powershell
+python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --output results\bcd_tuning_v2_reproduction --regularization results\regularization\extended_grid_analysis\provisional_best_pair.json
+```
+
+The default output is `results/bcd_tuning_v2`. A completed search writes
+`best_configuration.json`, `configuration_summary.csv`, `all_runs.csv`,
+search configuration/history, tuning cost, per-configuration/per-seed histories
+and sensitivity plots. `best_configuration.json` contains the solver and
+separate block settings; the file is written only after at least one eligible
+three-seed configuration is found. Its `provisional` flag reflects the search
+stage, solver coverage and regularization status.
+
+If a BCD search was interrupted, first ensure its process is no longer active,
+then resume the exact source directory:
+
+```powershell
+python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --output results\bcd_tuning_v2 --resume
+```
+
+Resume writes a new sibling continuation; use its printed directory for a
+subsequent resume. A nonempty output cannot be used for a fresh run. Existing
+`results/bcd_tuning_v2/` currently contains run tables and histories but no
+`best_configuration.json`; therefore it cannot yet drive final BCD training.
+
+## 8. Tuning Results and Plots
+
+SALR tuning exports run tables (`all_runs.csv` and `all_runs.json`), stage
+plans, configuration summaries, selected configuration JSON, tuning-cost
+metadata, histories, selected `.npz` parameters and stage plots. BCD writes
+analogous run/configuration summaries, saved block histories, selected
+configuration JSON, tuning cost and inner-solver sensitivity plots. The common
+regularization runner writes `configurations.json`, `all_runs.csv`,
+`tuning_cost.json`, per-run histories and selected parameters; the separate
+analyzer writes a configuration summary, selected/provisional pair JSON and
+heatmaps.
+
+Generate tuning heatmaps, available hyperparameter sensitivity plots and
+archived convergence plots:
+
+```powershell
+python -m recommendation_system.plots --stage tuning
+```
+
+The default inputs are `results/`; output goes to `figures/regularization/`,
+`figures/sensitivity/` and `figures/archived/`. It scans saved CSV/JSON files,
+skips smoke directories for archived runs, and writes PNGs. It does not train
+or tune models. Inspect generated figures alongside their CSV/JSON summaries;
+then proceed to final training using the selected candidate configurations.
+
+To see all supported plot paths and overrides:
+
+```powershell
+python -m recommendation_system.plots --help
+```
+
+## 9. Final Training
+
+The final-training CLI uses:
+
+| Setting | Value |
+| --- | --- |
+| Regularization | \(\lambda_f=\lambda_w=0.001\) |
+| Latent dimension | 32 |
+| Seeds | 616, 617, 618 |
+| Stochastic batch size | 256 (BCD uses full training data per block solve) |
+| Checkpoint monitoring | Every 5,436 triplet-gradient evaluations, at the next accepted update |
+| Selection | Highest ordinary-validation NDCG@10; earliest checkpoint on ties |
+
+The selected hyperparameters are candidates under the common regularization
+pair; SGD/SAM/SALR/BCD searches included different regularization settings.
+Current candidates:
+
+| Method | Candidate and stopping |
+| --- | --- |
+| SGD | Learning rate 2, plain mini-batch SGD, full-gradient tolerance `1e-4`, gradient-work limit 10,872,000. |
+| SAM | Learning rate 2, radius 1, 100 epochs, decay starts at epoch 50 with factor `0.99`; configured gradient-work limit 1,087,200. |
+| SALR | Rate 20, probe step `0.01`, 3 ascent and 3 descent steps, probe interval 5; maximum 500 epochs, minimum 200 passes and validation patience 100 passes; no fixed work budget. |
+| BCD | Solver and block settings loaded from completed v2 `best_configuration.json`; maximum 1,000 sweeps, minimum/patience 50 passes, stabilization window 20 passes and tolerance `1e-6`. |
+
+Run one optimizer or all four:
 
 ```powershell
 python -m recommendation_system.train --optimizer SGD
@@ -38,211 +445,156 @@ python -m recommendation_system.train --optimizer BCD
 python -m recommendation_system.train --optimizer all
 ```
 
-These commands have not been run as part of this change. They use seeds 616,
-617 and 618, 32 latent factors, regularization (0.001, 0.001), a 256-triplet
-stochastic batch, and monitoring every 5436 triplet-gradient evaluations
-(at the next accepted update). BCD uses full batches. The best trained
-checkpoint is selected by ordinary-validation NDCG@10, with earliest ties.
-Test labels are not used. Each invocation writes a unique directory under
-`results/final_training/executions/final_training/`, containing per-seed
-histories, selected parameters, timing, work and optimizer diagnostics.
-
-SGD uses rate 2, full-gradient tolerance 0.0001 and a 10,872,000 triplet
-gradient-work limit. SAM uses rate 2, radius 1, 100 epochs and a decay factor
-of 0.99 beginning at epoch 50. SALR uses rate 20, step 0.01, 3 ascent and 3
-descent steps, interval 5, up to 500 epochs and validation patience 100
-gradient-equivalent passes after a minimum of 200. BCD uses the stopping
-strategy described below. These are candidate settings: some were selected
-under different regularization and require verification under the common pair.
-
-BCD and `all` require a completed, eligible
-`results/bcd_tuning_v2/best_configuration.json`; they stop before loading
-data if it is missing or lacks three successful seed runs. A selection made
-with provisional regularization remains a candidate. Use `--bcd-configuration PATH` to
-specify another completed v2 selection. A currently running or incomplete
-tuning search must not be used as a completed selection.
-
-## Ordinary recommendations
-
-After training the selected BCD models, run
-`python -m recommendation_system.ordinary_recommendation` to print recommendations
-for every customer with all three solvers. Use `--user 12` for one customer and
-`--solver armijo` (or `gd` or `newton`) for a single trained model. Customers
-without ordinary validation labels still receive recommendations. Each execution
-also saves its output to a uniquely named `.txt` file in `results/`.
-
-## Cold-start recommendations
-
-Run `python -m recommendation_system.cold_start_recommendation` to recommend
-cold-validation products for every customer using all three trained solvers.
-Use `--user 12` for one customer or `--solver armijo` (or `gd` or `newton`) for
-one solver. Customers without cold-validation labels still receive recommendations.
-Each run saves a separate `.txt` report in `results/`.
-
-## Recommendation baselines
-
-Run `python -m recommendation_system.evaluation --mode baseline` to evaluate popularity,
-random and cold-start description-similarity baselines. It displays popularity
-and description recommendations for every customer; use `--user 12` for one.
-Use `--baseline popularity`, `--baseline random`, or `--baseline description`
-to run just one baseline. Aggregate validation metrics cover only users with
-labels for the relevant task and are saved as CSV files in `results/baselines/`.
-Each run also saves its complete output to a separate `.txt` report in `results/`.
-
-## Sharpness-aware learning rate
-
-`SALR` implements mini-batch SGD with the sharpness-aware learning-rate
-schedule from [Yue et al.](https://arxiv.org/abs/2011.05348). For each probe,
-it averages individually normalized per-triplet gradients for ascent and
-descent, then scales the base rate by the measured sharpness divided by the
-running median. Both probe directions and the SGD update use the same batch
-and regularized objective.
-
-```python
-from recommendation_system.optimizers.SALR import SALR
-
-optimizer = SALR(learning_rate=1.0, probe_step_size=0.01, max_epochs=10)
-```
-
-`ascent_steps`, `descent_steps` and `probe_interval` configure the probe.
-Every probe gradient contributes to gradient work; applied learning rates and
-sharpness are recorded in the training diagnostics. A negative sharpness
-estimate or zero median is reported as a numerical failure rather than
-silently substituting a learning rate.
-
-A failed training run saves its failure details without a selected model.
-
-Experiment runs retain structured checkpoint histories, selected parameters,
-configuration and work/timing information; they do not create duplicate text
-training reports. SALR's saved per-update diagnostics contain the applied rate,
-probe status, sharpness and work needed for its learning-rate plot. BCD histories
-record block solves and second-order costs; its gradient work is not an epoch
-count. Existing result formats remain readable and resumable.
-
-For final evaluation only, pass the already selected parameter files without
-retraining (repeat `--model METHOD SEED PATH` for all three seeds of each
-method):
+BCD and `all` require a completed eligible v2 selection containing three
+successful seed runs. The current `results/bcd_tuning_v2/best_configuration.json`
+is absent. After the BCD tuning run produces it, the default command will load
+it. To specify another valid selection:
 
 ```powershell
-python -m recommendation_system.evaluation --mode selected --model SALR 616 <seed-616.npz> --model SALR 617 <seed-617.npz> --model SALR 618 <seed-618.npz> --output <new-evaluation-directory>
+python -m recommendation_system.train --optimizer BCD --bcd-configuration "path\to\best_configuration.json"
 ```
 
-This explicitly loads test labels and reports ordinary and cold metrics,
-including the appropriate baselines. Do not use its test results for selection.
+The CLI validates the BCD configuration before loading data. It loads training
+and validation data only (`include_test=False`); no evaluation test labels are
+used. Each invocation creates a unique execution directory under
+`results/final_training/executions/final_training/`, with `execution.json`,
+method/seed directories, full JSON histories, selected `.npz` parameters,
+checkpoint losses/metrics, gradient-work/time costs and optimizer diagnostics.
+Inspect each run JSON's `success`, `failure`, `stopping_reason`, `checkpoints`
+and `selected` fields before evaluation. Continue to comparative plots only
+after all four methods have successful runs for all three seeds.
 
-## Tuning
+At the time this guide was checked, saved successful final-training histories
+were present for SGD, SAM and SALR (all three seeds each). BCD final training
+and final test evaluation had not been completed in the current result tree.
 
-The unified entry point runs hyperparameter stages for a single optimizer, or
-the common regularization grid. It loads training and validation data only.
-For example:
+## 10. Training Results and Comparative Plots
+
+Each checkpoint records cumulative triplet-gradient work, update counts,
+training and validation pairwise loss, regularization penalty, ordinary
+validation Recall@10/NDCG@10, elapsed time and training time excluding
+monitoring. The selected record additionally exposes the validation-to-training
+loss generalization gap. Per-run JSON records the final stopping reason and
+total work/runtime. SALR histories retain applied learning rates and probe
+diagnostics; BCD includes accepted block solves and, for Newton, Hessian/HVP
+accounting. BCD gradient work is not an SGD epoch count. SGD and SAM checkpoint
+records include their actual training data passes.
+
+Generate Section 10 comparative plots after all four methods have successful
+histories for seeds 616, 617 and 618 with regularization `(0.001, 0.001)`:
 
 ```powershell
-# Start a full SALR search using the official common regularization pair.
-python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --output results\salr_tuning_new
-# Continue the above experiment.
-python -m recommendation_system.tune --optimizer SALR --stage hyperparameters --output results\salr_tuning_new --resume
-
-# Start and continue a BCD search using a provisional pair.
-python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --lambda-f 0.001 --lambda-w 0.002 --output results\bcd_tuning_new
-python -m recommendation_system.tune --optimizer BCD --stage hyperparameters --lambda-f 0.001 --lambda-w 0.002 --output results\bcd_tuning_new --resume
-
-# Resume an individual SALR stage.
-python -m recommendation_system.tune --optimizer SALR --stage probe-frequency --provisional --output results\salr_tuning_provisional --resume
+python -m recommendation_system.plots --stage 10
 ```
 
-Each `--resume` reads its source without modifying it, then writes a new sibling
-directory named `<source>_resume_<id>`. The command prints its path. To resume
-again, use that new path as `--output`; BCD follows its continuation lineage
-to find older histories and selected parameters. No model arrays are copied.
-The experimental settings, data fingerprints when available, and stage plans
-must match. Never resume an actively changing experiment.
+Plots are written to `figures/section10/`, including training and validation
+loss versus gradient work, validation NDCG@10 versus gradient work and elapsed
+time, generalization gap, selected/total metric comparisons, and SALR applied
+learning rate with valid/invalid probe markers. The plotter requires exactly
+one complete successful run for each optimizer and seed; otherwise it reports
+that Section 10 was skipped. It does not generate plots for incomplete runs.
 
-SALR stages are `learning-rate`, `probe-step`, `probe-count`,
-`probe-frequency`, `refinement`, and `boundary`. A later individual stage
-reuses its saved plan or requires completed prerequisite stages. Standalone
-`probe-count` uses provisional regularization (0.001, 0.002), learning rate
-20, probe step 0.01, interval 2, and counts 1, 3, 5 for seeds 616–618.
-BCD stages are `coarse`, `refinement`, `boundary`, `asymmetric`, `sensitivity`,
-and `asymmetric-refinement`. Its coarse stage jointly searches solver, step
-size, and inner iterations; later stages require an eligible prior configuration.
+## 11. Final Evaluation
 
-`--stage regularization --optimizer SALR` (or `BCD`) runs that optimizer's
-grid, and `--resume` continues it. SGD and SAM are registered for the common
-regularization grid using their candidate settings.
-The separate regularization analysis labels a pair provisional unless all four
-optimizers are eligible.
+Final evaluation loads the saved selected `.npz` files and explicitly opts in
+to test relevance. It evaluates ordinary and cold-start validation/test
+metrics, and adds popularity and random baselines for ordinary products plus
+description-similarity for cold products. **Never use test data or test metrics
+to tune regularization, hyperparameters, stopping, or checkpoint selection.**
+Use validation for all those decisions; run test evaluation once model
+selection is finished.
 
-The tuning methodologies intentionally differ: SALR hyperparameter tuning uses
-500 maximum epochs, no fixed gradient budget, and validation patience of 100
-gradient-equivalent passes after a minimum of 200. BCD uses a maximum of 1,000
-sweeps, minimum and patience of 50 passes, and an additional objective
-stabilization rule (20-pass window, tolerance 1e-6). The common regularization
-grid instead uses seed 616 and a budget of 200 gradient-equivalent passes.
-These settings are not interchangeable.
+The evaluator requires one selected model for each of seeds 616, 617 and 618
+per method. This PowerShell snippet locates the newest successful saved run
+for each method/seed, builds the repeated `--model METHOD SEED PATH` options,
+and runs evaluation:
 
-SGD and SAM hyperparameter tuning strategies are not registered with the
-unified tuning CLI; their existing experiment scripts remain separate.
-
-## Block coordinate descent
-
-Final BCD training uses the solver and block settings from the completed tuning
-selection, not the old demo settings.
-
-`BlockCoordinateDescent` alternates between `P` and the joint `Q/W/b` block.
-Pass one inner optimizer callable for each block; for example, Newton uses the
-provided block Hessian for `P` and Hessian-vector products for `Q/W/b`:
-
-```python
-from recommendation_system.optimizers.BCD import BlockCoordinateDescent
-from recommendation_system.optimizers.newton import newton
-
-optimizer = BlockCoordinateDescent(
-    p_optimizer=newton,
-    qwb_optimizer=newton,
-    max_sweeps=10,
-)
+```powershell
+$trainingRoot = 'results\final_training\executions\final_training'
+$output = 'results\final_evaluation'
+if ((Test-Path $output) -and (Get-ChildItem $output -Force)) {
+  throw "Choose a new, empty evaluation output directory: $output"
+}
+$evalArgs = @('-m', 'recommendation_system.evaluation', '--mode', 'selected',
+              '--output', $output)
+foreach ($method in @('SGD', 'SAM', 'SALR', 'BCD')) {
+  foreach ($seed in @(616, 617, 618)) {
+    $stem = "$($method.ToLower())-$seed"
+    $candidates = foreach ($historyPath in Get-ChildItem $trainingRoot -Recurse -File -Filter "$stem.json") {
+      $history = Get-Content $historyPath.FullName -Raw | ConvertFrom-Json
+      $modelPath = [System.IO.Path]::ChangeExtension($historyPath.FullName, '.npz')
+      if ($history.success -and $history.selected -and (Test-Path $modelPath)) {
+        [PSCustomObject]@{ Model = $modelPath; Modified = $historyPath.LastWriteTime }
+      }
+    }
+    $chosen = $candidates | Sort-Object Modified -Descending | Select-Object -First 1
+    if (-not $chosen) { throw "No successful selected model found for $method seed $seed" }
+    $evalArgs += @('--model', $method, [string]$seed, $chosen.Model)
+  }
+}
+& python @evalArgs
 ```
 
-The built-in factories define BCD with fixed-step GD, Armijo GD, or Newton:
+The command writes `evaluation.csv` and `evaluation_summary.csv` in
+`results/final_evaluation/`. It refuses a nonempty output directory. Generate
+Section 11 validation/test Recall@10 and NDCG@10 comparisons with:
 
-```python
-from recommendation_system.optimizers.BCD.configurations import (
-    make_bcd_gd, make_bcd_armijo, make_bcd_newton,
-)
-
-bcd_gd = make_bcd_gd()
-bcd_armijo = make_bcd_armijo()
-bcd_newton = make_bcd_newton()
+```powershell
+python -m recommendation_system.plots --stage 11 --evaluation results\final_evaluation\evaluation.csv
 ```
 
-The BCD inner-optimizer interface also has adapters for fixed-step and Armijo
-gradient descent. Each block candidate is accepted only if it does not
-increase the full training objective; otherwise the previous block is retained.
-Each attempted block solve still yields a training state. See
-`BlockCoordinateDescent` for the callback and settings contract.
-For BCD, `updates` counts attempted block solves, `accepted_block_updates`
-counts candidates whose loss did not increase (including equal-loss candidates),
-and `completed_sweeps` counts completed pairs of block solves. `data_passes`
-is gradient work divided by the number of training triplets (5,436 for a
-training set of that size), including gradient work on rejected candidates.
+Section 11 PNGs are written to `figures/section11/`. The evaluator reports the
+baseline metrics alongside the selected models; the plotter requires three
+seed records for trained methods and one record per baseline.
 
-### BCD optimization details
+## 12. Product Recommendations
 
-The regularized pairwise objective is not jointly convex, but positive
-regularization makes each block subproblem strongly convex. BCD solves `P`
-first with `Q/W/b` fixed, then solves `Q/W/b` with the updated `P` fixed.
-An inner iteration is one solver step; a sweep attempts both blocks. Fixed-step
-GD, Armijo GD, and damped Newton (block-diagonal Hessian for `P`, Newton-CG
-using Hessian-vector products for `Q/W/b`) share the same initialization and
-training triplets.
+The checked-in ordinary and cold-start recommendation commands are **legacy
+BCD-demo tools**. They load the latest BCD model from
+`results/bcd_demo/<solver>/` (or its legacy `trained_parameters.npz`) and do
+not load models from `results/final_training/`. No unified recommendation CLI
+for the final SGD/SAM/SALR/BCD selected files is currently implemented.
 
-Each inner solver stops on its gradient-norm tolerance or iteration limit;
-numerical and line-search failures are reported. A block candidate must have
-finite parameters and a finite full regularized objective no greater than the
-previous objective: the acceptance tolerance is **zero**. Rejected blocks do
-not become checkpoints. Budget exhaustion during a block keeps a feasible
-intermediate candidate when available. Function-only line-search probes are
-counted separately from gradient calls.
-In exported BCD results, `function_evaluations` counts loss-only calls;
-`total_function_evaluations` also includes the objective values returned by
-gradient calls.
+For the legacy BCD demo models:
+
+```powershell
+python -m recommendation_system.ordinary_recommendation
+python -m recommendation_system.cold_start_recommendation
+```
+
+Both default to all customers and all three BCD solvers (`gd`, `armijo`,
+`newton`). Add `--user 12` for one customer, or `--solver armijo` (also `gd`,
+`newton`, or `all`) to choose solver(s). Each command prints product
+recommendations and writes a uniquely named text report under `results/`.
+These commands will fail if their legacy BCD-demo parameter files are absent.
+
+For current final selected models, Section 11's evaluator is implemented, but
+recommendation generation directly from those `.npz` files is not. Do not
+mistake `python -m recommendation_system.evaluation --mode bcd` for unified
+final evaluation: that mode also loads legacy `results/bcd_demo/` models.
+
+## 13. Reproducibility, Team Contributions and References
+
+* The shared experiment runner initializes from a reproducible seed and uses
+  independent initialization and shuffle random streams. Final runs use seeds
+  616, 617 and 618.
+* Tuning and final training use ordinary validation only for checkpoint and
+  configuration selection. Final evaluation is the only workflow that loads
+  test relevance.
+* Save the execution JSON, selected configuration, per-run histories,
+  diagnostics and selected parameter arrays together. Tuning `--resume` writes
+  to a new sibling directory; preserve the source directory and its manifest.
+* The project data archive is published at
+  [course-data-v1](https://github.com/maya-fakih/recommendation_system/releases/tag/course-data-v1).
+
+| Contributor | Assigned optimizer work |
+| --- | --- |
+| Maya | Mini-batch SGD and SAM |
+| Layla | SALR and BCD |
+
+### References
+
+* Foret et al., [Sharpness-Aware Minimization for Efficiently Improving Generalization](https://arxiv.org/abs/2010.01412).
+* Yue, Nouiehed and Al Kontar, [SALR: Sharpness-Aware Learning Rate Scheduler for Improved Generalization](https://arxiv.org/abs/2011.05348).
+* Google Research, [SAM reference implementation](https://github.com/google-research/sam).
+* Goodfellow et al., [Deep Learning, Chapter 8: Optimization for Training Deep Models](https://www.deeplearningbook.org/contents/optimization.html) (SGD background).

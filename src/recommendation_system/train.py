@@ -528,7 +528,7 @@ FINAL_SALR_SETTINGS = {
     "ascent_steps": 3, "descent_steps": 3, "probe_interval": 5,
     "max_epochs": 500,
 }
-FINAL_BCD_CONFIGURATION = Path("results") / "bcd_tuning_v2" / "best_configuration.json"
+FINAL_BCD_CONFIGURATION = Path("results") / "bcd_tuning_simple" / "best_configuration.json"
 FINAL_RESULTS = Path("results") / "final_training"
 CONFIGURATION_SOURCES = {
     "SGD": "origin/sgd-results@c8a853379e36bebf4364948453ba371dfbf8bd6e",
@@ -538,7 +538,7 @@ CONFIGURATION_SOURCES = {
 
 
 def load_bcd_configuration(path: Path) -> dict:
-    """Read a v2 selection backed by three successful runs."""
+    """Read a BCD selection backed by three successful runs."""
     if not path.is_file():
         raise FileNotFoundError(f"Completed BCD selection not found: {path}")
     with path.open(encoding="utf-8") as file:
@@ -639,7 +639,7 @@ def main(argv=None):
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--output", type=Path, default=FINAL_RESULTS)
     parser.add_argument("--bcd-configuration", type=Path, default=FINAL_BCD_CONFIGURATION,
-                        help="Completed v2 BCD best_configuration.json")
+                        help="Completed BCD best_configuration.json")
     args = parser.parse_args(argv)
     names = ("SGD", "SAM", "SALR", "BCD") if args.optimizer == "ALL" else (args.optimizer,)
     bcd_config = None

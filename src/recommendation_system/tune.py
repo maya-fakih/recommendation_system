@@ -521,9 +521,9 @@ def boundary_configurations(
     )
 
 
-SPACES = {'gd': ([.1, 1, 10, 50, 100, 200, 500], [1, 3, 5, 10, 20]),
-          'armijo': ([1, 10, 50, 100, 200, 500], [1, 3, 5, 10, 20]),
-          'newton': ([.1, .25, .5, .75, 1], [1, 3, 5, 10])}
+SPACES = {'gd': ([10], [1, 3, 10]),
+          'armijo': ([100], [1, 3, 10]),
+          'newton': ([1], [1, 3, 10])}
 
 
 def modified(c, block, key, value):
@@ -1930,7 +1930,7 @@ def bcd_tuning_main(argv=None):
     tuning_started = perf_counter()
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data',type=Path,default=Path('data'))
-    p.add_argument('--output',type=Path,default=Path('results/bcd_tuning_v2'))
+    p.add_argument('--output',type=Path,default=Path('results/bcd_tuning_simple'))
     p.add_argument('--regularization',type=Path,default=Path('results/regularization/extended_grid_analysis/provisional_best_pair.json'))
     p.add_argument('--lambda-f',type=float); p.add_argument('--lambda-w',type=float)
     p.add_argument('--solver',choices=['all',*SOLVERS],default='all')
@@ -1946,7 +1946,7 @@ def bcd_tuning_main(argv=None):
         p.error('Invalid stabilization settings')
     if args.smoke_test:
         args.max_sweeps=2; args.minimum=1; args.patience=1
-        if args.output==Path('results/bcd_tuning_v2'): args.output=Path('results/bcd_smoke_v2')
+        if args.output==Path('results/bcd_tuning_simple'): args.output=Path('results/bcd_smoke_simple')
     if min(args.minimum,args.patience,args.max_sweeps)<1: p.error('Stopping settings must be positive')
     provisional=args.lambda_f is not None or args.lambda_w is not None or args.smoke_test
     if args.lambda_f is not None or args.lambda_w is not None:
@@ -1964,7 +1964,7 @@ def bcd_tuning_main(argv=None):
     data=load_data(args.data,include_test=False)
     if len(data.train_triplets)!=N: raise ValueError('Unexpected training size')
     source=args.output
-    manifest={'search_version':2,'stabilization_window':args.stabilization_window,'stabilization_tolerance':args.stabilization_tolerance,'lambda_f':lf,'lambda_w':lw,'provisional':provisional,'seeds':SEEDS,'minimum':args.minimum,'patience':args.patience,'max_sweeps':args.max_sweeps,'monitoring_interval':N,'solver':args.solver,'stage':args.stage,'smoke':args.smoke_test,'spaces':SPACES,'data_hashes':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(args.data.iterdir()) if f.is_file() and 'test' not in f.name.lower()}}
+    manifest={'search_version':3,'stabilization_window':args.stabilization_window,'stabilization_tolerance':args.stabilization_tolerance,'lambda_f':lf,'lambda_w':lw,'provisional':provisional,'seeds':SEEDS,'minimum':args.minimum,'patience':args.patience,'max_sweeps':args.max_sweeps,'monitoring_interval':N,'solver':args.solver,'stage':args.stage,'smoke':args.smoke_test,'spaces':SPACES,'data_hashes':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(args.data.iterdir()) if f.is_file() and 'test' not in f.name.lower()}}
     previous_cost = {}
     sources = []
     if args.resume:
@@ -2113,14 +2113,8 @@ def bcd_tuning_main(argv=None):
 
     if args.stage in ('all', 'coarse'):
         stage('coarse', bcd_coarse(solvers, smoke=args.smoke_test, spaces=SPACES))
-    if args.stage == 'all' and not args.smoke_test:
-        stage('refined',[d for c in winners() for d in neighbors(c)])
-        for round_no in range(2):
-            stage(f'boundary_{round_no+1}',bcd_boundary(winners(), configs))
-        stage('asymmetric',[d for c in winners() for d in asymmetric(c)])
-        stage('sensitivity',[d for c in winners() for d in sensitivity(c)])
-        stage('asymmetric_refinement',[d for c in winners() for d in asymmetric(c)])
-    elif args.stage not in ('all', 'coarse') and not args.smoke_test:
+    # Default: only the nine coarse configurations.
+    if args.stage not in ('all', 'coarse') and not args.smoke_test:
         if args.stage == 'boundary':
             for name in ('boundary_1', 'boundary_2'):
                 stage(name, individual_candidates(name, bcd_boundary))
