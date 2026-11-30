@@ -449,7 +449,7 @@ def main():
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("results/regularization/bcd_pilot"),
+        default=Path("results/regularization/common_pilot"),
     )
 
     parser.add_argument(

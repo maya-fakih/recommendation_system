@@ -55,6 +55,37 @@ to run just one baseline. Aggregate validation metrics cover only users with
 labels for the relevant task and are saved as CSV files in `results/baselines/`.
 Each run also saves its complete output to a separate `.txt` report in `results/`.
 
+## Sharpness-aware learning rate
+
+`SALR` implements mini-batch SGD with the sharpness-aware learning-rate
+schedule from [Yue et al.](https://arxiv.org/abs/2011.05348). For each probe,
+it averages individually normalized per-triplet gradients for ascent and
+descent, then scales the base rate by the measured sharpness divided by the
+running median. Both probe directions and the SGD update use the same batch
+and regularized objective.
+
+```python
+from recommendation_system.optimizers.SALR import SALR
+
+optimizer = SALR(learning_rate=1.0, probe_step_size=0.01, max_epochs=10)
+```
+
+`ascent_steps`, `descent_steps` and `probe_interval` configure the probe.
+Every probe gradient contributes to gradient work; applied learning rates and
+sharpness are recorded in the training diagnostics. A negative sharpness
+estimate or zero median is reported as a numerical failure rather than
+silently substituting a learning rate.
+
+Run `python -m recommendation_system.train_salr` to train with seed 616 and the
+same regularization, checkpoint interval, and gradient-work budget as the BCD
+demo. Each execution saves its settings, checkpoint history, diagnostics, and
+selected parameters in a separate directory under `results/salr_demo/`. A
+failed run saves its failure details without a selected model.
+
+The SALR learning-rate pilot uses `results/salr_lr_pilot/`. If that directory is
+not empty, subsequent runs use numbered directories such as
+`results/salr_lr_pilot_2/`, preserving the previous results.
+
 ## Block coordinate descent
 
 `BlockCoordinateDescent` alternates between `P` and the joint `Q/W/b` block.

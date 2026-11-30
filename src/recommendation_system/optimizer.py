@@ -78,6 +78,47 @@ class CountedObjective:
             raise FloatingPointError("Non-finite loss or gradient")
         return loss, gradient
 
+    def normalized_batch_gradient(
+        self,
+        params: Parameters,
+        triplets: np.ndarray,
+    ) -> Parameters:
+        """Evaluate and count a vectorized SALR probe."""
+
+        work = len(triplets)
+
+        if (
+            self.max_gradient_work is not None
+            and self.gradient_work + work
+            > self.max_gradient_work
+        ):
+            raise GradientBudgetExceeded(
+                "Gradient-work budget exhausted"
+            )
+
+        # Charge every individual triplet gradient.
+        self.gradient_work += work
+
+        # One vectorized gradient function call.
+        self.gradient_evaluations += 1
+
+        gradient = (
+            self._objective.normalized_batch_gradient(
+                params,
+                triplets,
+            )
+        )
+
+        if any(
+            not np.isfinite(array).all()
+            for array in vars(gradient).values()
+        ):
+            raise FloatingPointError(
+                "Non-finite normalized gradient"
+            )
+
+        return gradient
+
 
 @dataclass
 class TrainingState:

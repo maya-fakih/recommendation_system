@@ -244,3 +244,193 @@ class PairwiseObjective:
         np.add.at(Hv_b, j, -weight)
 
         return Hv_Q, Hv_W, Hv_b
+
+    def normalized_batch_gradient(
+        self,
+        params: Parameters,
+        triplets: np.ndarray,
+    ) -> Parameters:
+        """Average individually normalized regularized gradients.
+
+        Vectorized implementation of the SALR probe direction.
+        """
+
+        (
+            margin,
+            users,
+            i,
+            j,
+            user_vectors,
+            product_difference,
+            text_difference,
+        ) = self._batch(params, triplets)
+
+        m = len(triplets)
+
+        # Individual logistic derivative (no batch averaging)
+        alpha = np.exp(-np.logaddexp(0, margin))
+
+        # Regularization gradients
+        rP = self.lambda_f * params.P
+        rQ = self.lambda_f * params.Q
+        rW = self.lambda_w * params.W
+        rb = self.lambda_f * params.b
+
+        # Squared norm of the regularization gradient
+        reg_norm_sq = (
+            np.sum(rP ** 2)
+            + np.sum(rQ ** 2)
+            + np.sum(rW ** 2)
+            + np.sum(rb ** 2)
+        )
+
+        # Squared norms of individual vectors
+        p_norm_sq = np.sum(
+            user_vectors ** 2, axis=1
+        )
+
+        d_norm_sq = np.sum(
+            product_difference ** 2, axis=1
+        )
+
+        h_norm_sq = np.sum(
+            text_difference ** 2, axis=1
+        )
+
+        distinct = (i != j).astype(float)
+
+        # Squared norm of each data-loss gradient
+        data_norm_sq = alpha ** 2 * (
+            d_norm_sq
+            + 2 * distinct * p_norm_sq
+            + p_norm_sq * h_norm_sq
+            + 2 * distinct
+        )
+
+        # Inner product between regularization
+        # and individual data-loss gradients
+        cross_P = np.sum(
+            rP[users] * product_difference,
+            axis=1,
+        )
+
+        cross_Q = np.sum(
+            (rQ[i] - rQ[j]) * user_vectors,
+            axis=1,
+        )
+
+        cross_W = np.sum(
+            user_vectors
+            * (text_difference @ rW.T),
+            axis=1,
+        )
+
+        cross_b = rb[i] - rb[j]
+
+        cross = -alpha * (
+            cross_P
+            + cross_Q
+            + cross_W
+            + cross_b
+        )
+
+        # Individual regularized gradient norms
+        norm_sq = (
+            reg_norm_sq
+            + 2 * cross
+            + data_norm_sq
+        )
+
+        if not np.isfinite(norm_sq).all():
+            raise FloatingPointError(
+                "Non-finite SALR gradient norms"
+            )
+
+        # Detect potential cancellation in the norm formula.
+        scale = (
+            reg_norm_sq
+            + 2 * np.abs(cross)
+            + data_norm_sq
+        )
+
+        uncertain = (
+            norm_sq <= 1e-12 * scale
+        )
+
+        norms = np.sqrt(
+            np.maximum(norm_sq, 0.0)
+        )
+
+        # Rare numerical fallback for near-zero norms.
+        for index in np.flatnonzero(uncertain):
+
+            _, gradient = self.loss_and_grad(
+                params,
+                triplets[index:index + 1],
+            )
+
+            norms[index] = np.hypot.reduce([
+                np.linalg.norm(gradient.P),
+                np.linalg.norm(gradient.Q),
+                np.linalg.norm(gradient.W),
+                np.linalg.norm(gradient.b),
+            ])
+
+        if not np.isfinite(norms).all():
+            raise FloatingPointError(
+                "Non-finite SALR gradient norms"
+            )
+
+        # Zero gradients contribute zero.
+        inverse_norm = np.divide(
+            1.0,
+            norms,
+            out=np.zeros_like(norms),
+            where=norms > 0,
+        )
+
+        # Regularization contribution to the
+        # average normalized gradient.
+        reg_scale = inverse_norm.mean()
+
+        # Individual data-loss weights.
+        weight = -alpha * inverse_norm / m
+
+        weighted_users = (
+            weight[:, None] * user_vectors
+        )
+
+        gradients = Parameters(
+            P=reg_scale * rP,
+            Q=reg_scale * rQ,
+            W=(
+                reg_scale * rW
+                + weighted_users.T @ text_difference
+            ),
+            b=reg_scale * rb,
+        )
+
+        # Accumulate sparse contributions.
+        np.add.at(
+            gradients.P,
+            users,
+            weight[:, None] * product_difference,
+        )
+
+        np.add.at(
+            gradients.Q, i, weighted_users
+        )
+
+        np.add.at(
+            gradients.Q, j, -weighted_users
+        )
+
+        np.add.at(
+            gradients.b, i, weight
+        )
+
+        np.add.at(
+            gradients.b, j, -weight
+        )
+
+        return gradients
