@@ -1,0 +1,6 @@
+# Provisional SAM settings; tune on ordinary validation.
+learning_rate: 2.0
+radius: 0.05
+epochs: 1000
+max_gradient_work: 100000000
+gradient_tolerance: null
