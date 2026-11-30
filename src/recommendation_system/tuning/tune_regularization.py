@@ -1,99 +1,512 @@
-"""Compare proposed regularization pairs with the previous Armijo winner fixed."""
-
 import argparse
+import csv
 import json
+
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
-from ..experiments import SEEDS
-from ..persistence import copy_outputs, create_execution
-from .search_space import REGULARIZATION_GRID, grid_configurations
-from .tune_bcd import _read_csv, _write_csv, main as tune_main, summarize
+from ..data import load_data
+from ..model import HybridMatrixFactorization
+from ..objective import PairwiseObjective
+from ..experiments import run
+
+from .configurations import (
+    REGULARIZATION_SEED,
+    REGULARIZATION_PAIRS,
+    N_TRAIN_TRIPLETS,
+    WORK_INTERVAL,
+    MAX_GRADIENT_WORK,
+    OPTIMIZER_FACTORIES,
+    get_configuration,
+)
 
 
-FIXED_ARMIJO = {"alpha_0": 0.25, "max_iterations": 3, "tolerance": 1e-5}
-FIELDS = [
-    "lambda_f", "lambda_w", "status", "failure", "context_id", "configuration_id",
-    "successful_seeds", "expected_seeds", "mean_ndcg_at_10", "std_ndcg_at_10",
-    "mean_validation_loss", "mean_training_objective", "mean_selected_gradient_work",
-    "mean_gradient_work", "pair_directory",
-]
+# ============================================================
+# 1. Save utilities
+# ============================================================
+
+def save_json(content, path):
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    with path.open("w", encoding="utf-8") as file:
+        json.dump(content, file, indent=4)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=Path("data"))
-    parser.add_argument("--output", type=Path, default=Path("results") / "bcd" / "regularization")
-    parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
-    parser.add_argument("--max-full-gradients", type=int, default=200)
-    parser.add_argument("--max-sweeps", type=int, default=200)
-    parser.add_argument("--work-interval", type=int)
-    args = parser.parse_args(argv)
-    if len(set(args.seeds)) != len(args.seeds):
-        parser.error("Seeds must be unique")
-    if args.max_full_gradients < 1 or args.max_sweeps < 1:
-        parser.error("Gradient and sweep limits must be positive")
-    if args.work_interval is not None and args.work_interval < 1:
-        parser.error("Checkpoint interval must be positive")
+def save_csv(rows, path):
 
-    args.output = args.output.resolve()
-    args.data = args.data.resolve()
-    execution = create_execution(args.output, "tune_regularization", vars(args))
-    results = []
-    for pair in grid_configurations(REGULARIZATION_GRID):
-        pair_dir = args.output / f"lambda_f_{pair['lambda_f']}_lambda_w_{pair['lambda_w']}"
-        command = [
-            "--solver", "armijo", "--stage", "coarse",
-            "--data", str(args.data), "--output", str(pair_dir),
-            "--lambda-f", str(pair["lambda_f"]), "--lambda-w", str(pair["lambda_w"]),
-            "--seeds", *(str(seed) for seed in args.seeds),
-            "--max-full-gradients", str(args.max_full_gradients),
-            "--max-sweeps", str(args.max_sweeps),
-            "--range", "alpha_0=0.25", "--range", "max_iterations=3",
-            "--range", "tolerance=1e-5",
-        ]
-        if args.work_interval is not None:
-            command.extend(["--work-interval", str(args.work_interval)])
-        print(f"Regularization pair: lambda_f={pair['lambda_f']}, lambda_w={pair['lambda_w']}", flush=True)
-        exit_code = tune_main(command)
-        row = {field: "" for field in FIELDS}
-        row.update(**pair, status="failed", pair_directory=str(pair_dir))
-        if exit_code == 0:
-            best = json.loads((pair_dir / "best_configuration.json").read_text(encoding="utf-8"))
-            matching = [
-                item for item in _read_csv(pair_dir / "tuning_results.csv")
-                if item["context_id"] == best["context_id"] and item["stage"] == "coarse"
-                and item["solver"] == "armijo" and json.loads(item["hyperparameters"]) == FIXED_ARMIJO
-            ]
-            summaries = summarize(matching)
-            if len(summaries) == 1 and summaries[0]["mean_ndcg_at_10"] != "":
-                summary = summaries[0]
-                row.update({field: summary[field] for field in (
-                    "context_id", "configuration_id", "successful_seeds", "expected_seeds",
-                    "mean_ndcg_at_10", "std_ndcg_at_10", "mean_validation_loss",
-                    "mean_training_objective", "mean_gradient_work",
-                )})
-                row["mean_selected_gradient_work"] = float(np.mean([
-                    float(item["selected_gradient_work"]) for item in matching
-                ]))
-                row["status"] = "success"
-        if row["status"] == "failed":
-            row["failure"] = f"Incomplete or failed seed group; inspect {pair_dir}"
-            print(f"FAILED: {row['failure']}", flush=True)
-        results.append(row)
-        ranked = sorted(results, key=lambda item: (
-            item["status"] == "success",
-            float(item["mean_ndcg_at_10"]) if item["status"] == "success" else 0,
-            -float(item["mean_validation_loss"]) if item["status"] == "success" else 0,
-        ), reverse=True)
-        _write_csv(args.output / "regularization_summary.csv", FIELDS, ranked)
-        copy_outputs(args.output, execution, ["regularization_summary.csv"])
+    if not rows:
+        return
 
-    print(f"Regularization summary: {args.output / 'regularization_summary.csv'}", flush=True)
-    print(f"Execution results: {execution}", flush=True)
-    return int(any(row["status"] != "success" for row in results))
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    with path.open(
+        "w", newline="", encoding="utf-8"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=list(rows[0].keys()),
+        )
+
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+# ============================================================
+# 2. Execute one independent experiment
+# ============================================================
+
+def run_experiment(
+    data,
+    optimizer_name,
+    lambda_f,
+    lambda_w,
+):
+
+    # Create a new optimizer for every experiment.
+    optimizer = OPTIMIZER_FACTORIES[optimizer_name]()
+
+    model = HybridMatrixFactorization(
+        data.Z,
+        data.q_index,
+    )
+
+    objective = PairwiseObjective(
+        model,
+        lambda_f=lambda_f,
+        lambda_w=lambda_w,
+    )
+
+    result = run(
+        optimizer,
+        objective,
+        data,
+        seed=REGULARIZATION_SEED,
+        work_interval=WORK_INTERVAL,
+        max_gradient_work=MAX_GRADIENT_WORK,
+    )
+
+    return result
+
+
+# ============================================================
+# 3. Extract the experimental results
+# ============================================================
+
+def summarize_result(
+    result,
+    optimizer_name,
+    lambda_f,
+    lambda_w,
+):
+
+    selected = result.selected
+
+    return {
+        "optimizer": optimizer_name,
+        "seed": REGULARIZATION_SEED,
+        "lambda_f": lambda_f,
+        "lambda_w": lambda_w,
+
+        "success": (
+            result.failure is None
+            and selected is not None
+        ),
+
+        "failure": result.failure,
+        "stopping_reason": result.stopping_reason,
+
+        # Selected checkpoint metrics
+        "validation_ndcg": (
+            selected.validation.ndcg_at_10
+            if selected is not None else None
+        ),
+
+        "validation_recall": (
+            selected.validation.recall_at_10
+            if selected is not None else None
+        ),
+
+        "train_loss": (
+            selected.train_loss
+            if selected is not None else None
+        ),
+
+        "validation_loss": (
+            selected.validation_loss
+            if selected is not None else None
+        ),
+
+        "penalty": (
+            selected.penalty
+            if selected is not None else None
+        ),
+
+        "objective": (
+            selected.train_loss + selected.penalty
+            if selected is not None else None
+        ),
+
+        # Selected checkpoint computational cost
+        "selected_gradient_work": (
+            selected.gradient_work
+            if selected is not None else None
+        ),
+
+        "selected_gradient_evaluations": (
+            selected.gradient_evaluations
+            if selected is not None else None
+        ),
+
+        "selected_function_evaluations": (
+            selected.function_evaluations
+            if selected is not None else None
+        ),
+
+        "selected_training_seconds": (
+            selected.training_seconds
+            if selected is not None else None
+        ),
+
+        "selected_elapsed_seconds": (
+            selected.elapsed_seconds
+            if selected is not None else None
+        ),
+
+        # Complete run computational cost
+        "total_gradient_work": result.gradient_work,
+        "gradient_evaluations": result.gradient_evaluations,
+        "function_evaluations": result.function_evaluations,
+        "total_function_evaluations":
+            result.total_function_evaluations,
+
+        "hessian_evaluations":
+            result.hessian_evaluations,
+
+        "hessian_vector_products":
+            result.hessian_vector_products,
+
+        "hessian_triplet_work":
+            result.hessian_triplet_work,
+
+        "hvp_triplet_work":
+            result.hvp_triplet_work,
+
+        "training_seconds": result.training_seconds,
+        "elapsed_seconds": result.elapsed_seconds,
+
+        "data_passes": result.data_passes,
+        "completed_sweeps": result.completed_sweeps,
+        "accepted_block_updates":
+            result.accepted_block_updates,
+
+        "number_of_checkpoints": len(result.checkpoints),
+    }
+
+
+# ============================================================
+# 4. Save complete training history
+# ============================================================
+
+def save_run_history(
+    result,
+    summary,
+    output_directory,
+):
+
+    run_name = (
+        f"{summary['optimizer']}"
+        f"_lf_{summary['lambda_f']:.0e}"
+        f"_lw_{summary['lambda_w']:.0e}"
+        f"_seed_{summary['seed']}"
+    )
+
+    history_directory = (
+        output_directory / "histories" / run_name
+    )
+
+    history_directory.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    checkpoint_rows = []
+
+    for checkpoint in result.checkpoints:
+
+        row = asdict(checkpoint)
+
+        # Flatten the ranking metrics dictionary.
+        metrics = row.pop("validation")
+
+        row["validation_ndcg"] = metrics["ndcg_at_10"]
+        row["validation_recall"] = metrics["recall_at_10"]
+        row["validation_users"] = metrics["n_users"]
+
+        row["objective"] = (
+            row["train_loss"] + row["penalty"]
+        )
+
+        checkpoint_rows.append(row)
+
+    save_csv(
+        checkpoint_rows,
+        history_directory / "checkpoints.csv",
+    )
+
+    save_json(
+        summary,
+        history_directory / "summary.json",
+    )
+
+    save_json(
+        result.block_history,
+        history_directory / "block_history.json",
+    )
+
+    save_json(
+        result.diagnostics,
+        history_directory / "diagnostics.json",
+    )
+
+    if result.selected_params is not None:
+
+        params = result.selected_params
+
+        np.savez_compressed(
+            history_directory / "selected_parameters.npz",
+            P=params.P,
+            Q=params.Q,
+            W=params.W,
+            b=params.b,
+        )
+
+
+# ============================================================
+# 5. Execute the regularization grid
+# ============================================================
+
+def tune_regularization(
+    data,
+    optimizer_names,
+    output_directory,
+    pairs=REGULARIZATION_PAIRS,
+):
+
+    if len(data.train_triplets) != N_TRAIN_TRIPLETS:
+        raise ValueError(
+            "Unexpected number of training triplets"
+        )
+
+    output_directory.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    configuration = get_configuration()
+
+    configuration["active_optimizers"] = list(
+        optimizer_names
+    )
+
+    configuration["active_pairs"] = [
+        {
+            "lambda_f": lambda_f,
+            "lambda_w": lambda_w,
+        }
+        for lambda_f, lambda_w in pairs
+    ]
+
+    save_json(
+        configuration,
+        output_directory / "configurations.json",
+    )
+
+    all_results = []
+
+    total_runs = len(pairs) * len(optimizer_names)
+
+    run_number = 0
+
+    for lambda_f, lambda_w in pairs:
+
+        for optimizer_name in optimizer_names:
+
+            run_number += 1
+
+            print("\n" + "=" * 65)
+
+            print(
+                f"Experiment {run_number}/{total_runs}"
+            )
+
+            print(f"Optimizer: {optimizer_name}")
+            print(f"Lambda f: {lambda_f:.6g}")
+            print(f"Lambda w: {lambda_w:.6g}")
+            print(f"Seed: {REGULARIZATION_SEED}")
+
+            result = run_experiment(
+                data,
+                optimizer_name,
+                lambda_f,
+                lambda_w,
+            )
+
+            summary = summarize_result(
+                result,
+                optimizer_name,
+                lambda_f,
+                lambda_w,
+            )
+
+            all_results.append(summary)
+
+            save_run_history(
+                result,
+                summary,
+                output_directory,
+            )
+
+            # Save progressively after every experiment.
+            save_csv(
+                all_results,
+                output_directory / "all_runs.csv",
+            )
+
+            if summary["success"]:
+
+                print(
+                    f"Validation NDCG@10: "
+                    f"{summary['validation_ndcg']:.6f}"
+                )
+
+                print(
+                    f"Validation Recall@10: "
+                    f"{summary['validation_recall']:.6f}"
+                )
+
+                print(
+                    f"Validation loss: "
+                    f"{summary['validation_loss']:.6f}"
+                )
+
+                print(
+                    f"Selected gradient work: "
+                    f"{summary['selected_gradient_work']:,}"
+                )
+
+            else:
+
+                print("Experiment unsuccessful.")
+
+                print(
+                    f"Failure: {summary['failure']}"
+                )
+
+            print(
+                f"Total gradient work: "
+                f"{result.gradient_work:,}"
+            )
+
+            print(
+                f"Training time: "
+                f"{result.training_seconds:.2f} seconds"
+            )
+
+            print(
+                f"Stopping reason: "
+                f"{result.stopping_reason}"
+            )
+
+    return all_results
+
+
+# ============================================================
+# 6. Command-line interface
+# ============================================================
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Common regularization grid search"
+    )
+
+    parser.add_argument(
+        "--optimizer",
+        choices=["all", *OPTIMIZER_FACTORIES.keys()],
+        default="all",
+    )
+
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=Path("data"),
+    )
+
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("results/regularization/bcd_pilot"),
+    )
+
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Run only the pair (0.001, 0.001)",
+    )
+
+    args = parser.parse_args()
+
+    data = load_data(
+        args.data,
+        include_test=False,
+    )
+
+    if args.optimizer == "all":
+
+        optimizer_names = list(
+            OPTIMIZER_FACTORIES.keys()
+        )
+
+    else:
+
+        optimizer_names = [args.optimizer]
+
+    if args.smoke_test:
+
+        pairs = ((1e-3, 1e-3),)
+
+    else:
+
+        pairs = REGULARIZATION_PAIRS
+
+    if args.output.exists() and any(args.output.iterdir()):
+        parser.error(
+            "Output directory is not empty. "
+            "Choose a new --output directory."
+        )
+
+    results = tune_regularization(
+        data,
+        optimizer_names,
+        args.output,
+        pairs=pairs,
+    )
+
+    successful = sum(
+        row["success"] for row in results
+    )
+
+    print("\n" + "=" * 65)
+    print("REGULARIZATION EXPERIMENTS COMPLETED")
+    print(f"Total experiments: {len(results)}")
+    print(f"Successful experiments: {successful}")
+    print(f"Unsuccessful experiments: {len(results) - successful}")
+    print(f"Results saved to: {args.output}")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -1,391 +1,297 @@
-"""Run resumable BCD hyperparameter searches using validation data only."""
-
+"""Sequential BCD tuning; run as recommendation_system.tuning.tune_bcd."""
 import argparse
 import csv
 import hashlib
+import itertools
 import json
-import logging
-import os
+import math
+import shutil
+from dataclasses import asdict
 from pathlib import Path
-import platform
-from uuid import uuid4
+from time import perf_counter
 
 import numpy as np
+import matplotlib.pyplot as plt
 
 from ..data import load_data
-from ..experiments import SEEDS, run
 from ..model import HybridMatrixFactorization
 from ..objective import PairwiseObjective
-from ..optimizers.BCD.configurations import make_bcd_armijo, make_bcd_gd, make_bcd_newton
-from ..persistence import copy_outputs, create_execution, save_run
-from .search_space import GRIDS, boundary_flags, grid_configurations, refined_grid, sensitivity_configurations
+from ..experiments import run
+from ..evaluation import evaluate
+from ..optimizers.BCD import (BlockCoordinateDescent, gradient_descent_optimizer,
+                              armijo_gradient_descent_optimizer)
+from ..optimizers.newton import newton
+
+SEEDS = (616, 617, 618)
+N = 5436
+SPACES = {'gd': ([.1, 1, 10, 50, 100, 200, 500], [1, 3, 5, 10, 20]),
+          'armijo': ([1, 10, 50, 100, 200, 500], [1, 3, 5, 10, 20]),
+          'newton': ([.1, .25, .5, .75, 1], [1, 3, 5, 10])}
+SOLVERS = {'gd': gradient_descent_optimizer, 'armijo': armijo_gradient_descent_optimizer,
+           'newton': newton}
 
 
-FACTORIES = {"gd": make_bcd_gd, "armijo": make_bcd_armijo, "newton": make_bcd_newton}
-DATA_FILES = (
-    "products.csv", "product_features.npz", "train.csv", "train_triplets.csv",
-    "validation_triplets.csv",
-)
-RESULT_FIELDS = [
-    "context_id", "configuration_id", "attempt_id", "stage", "solver", "seed", "seeds",
-    "hyperparameters", "p_settings", "qwb_settings", "lambda_f", "lambda_w",
-    "max_gradient_work", "max_sweeps",
-    "work_interval", "status", "failure", "history_path", "selected_checkpoint",
-    "train_loss", "penalty", "training_objective", "validation_loss", "ndcg_at_10",
-    "selected_gradient_work", "gradient_work", "gradient_evaluations", "data_passes",
-    "function_evaluations", "total_function_evaluations", "hessian_evaluations", "hessian_vector_products",
-    "hessian_triplet_work", "hvp_triplet_work", "completed_sweeps", "attempted_block_updates",
-    "accepted_block_updates", "rejected_block_updates", "elapsed_seconds", "stopping_reason",
-    "block_history",
-]
-SUMMARY_FIELDS = [
-    "context_id", "configuration_id", "stage", "solver", "hyperparameters", "p_settings", "qwb_settings",
-    "successful_seeds", "expected_seeds", "failure_rate", "mean_ndcg_at_10",
-    "std_ndcg_at_10", "mean_validation_loss", "mean_training_objective",
-    "mean_elapsed_seconds", "mean_gradient_work", "mean_hessian_triplet_work",
-    "mean_hvp_triplet_work", "mean_hessian_evaluations", "mean_hessian_vector_products",
-    "boundary_flags",
-]
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def _hash(value: object) -> str:
-    return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()[:20]
-
-
-def _data_hash(directory: Path, data) -> str:
-    digest = hashlib.sha256()
-    for name in DATA_FILES:
-        digest.update(name.encode("utf-8"))
-        with (directory / name).open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-    validation = data.relevant.get(("ordinary", "validation"), {})
-    digest.update(_json(sorted((user, sorted(ids)) for user, ids in validation.items())).encode("utf-8"))
-    return digest.hexdigest()
-
-
-def _code_hash() -> str:
-    root = Path(__file__).resolve().parents[1]
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
-        digest.update(str(path.relative_to(root)).encode("utf-8"))
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def _read_csv(path: Path) -> list[dict[str, str]]:
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8", newline="") as stream:
-        return list(csv.DictReader(stream))
-
-
-def _write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
+def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(value, indent=2, allow_nan=False,
+                              default=lambda x: x.item() if isinstance(x, np.generic) else str(x)), encoding='utf8')
+    tmp.replace(path)
 
 
-def _append_attempt(path: Path, row: dict) -> None:
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(_json(row) + "\n")
-        stream.flush()
-        os.fsync(stream.fileno())
+def table(path, rows):
+    if not rows:
+        return
+    keys = list(dict.fromkeys(k for r in rows for k in r))
+    with path.open('w', newline='', encoding='utf8') as f:
+        w = csv.DictWriter(f, fieldnames=keys)
+        w.writeheader(); w.writerows(rows)
 
 
-def summarize(rows: list[dict[str, str]]) -> list[dict]:
-    """Aggregate only complete, successful seed groups for selection."""
-    groups: dict[tuple[str, str], list[dict[str, str]]] = {}
-    for row in rows:
-        groups.setdefault((row["stage"], row["configuration_id"]), []).append(row)
-    summaries = []
-    for (_, _), group in groups.items():
-        first = group[0]
-        expected = set(json.loads(first["seeds"]))
-        successful = [row for row in group if row["status"] == "success"]
-        successful_seeds = {int(row["seed"]) for row in successful}
-        complete = successful_seeds == expected and len(successful) == len(expected)
-        summary = {key: first.get(key, "") for key in (
-            "context_id", "configuration_id", "stage", "solver", "hyperparameters", "p_settings", "qwb_settings",
-        )}
-        summary.update(
-            successful_seeds=len(successful_seeds), expected_seeds=len(expected),
-            failure_rate=(len(expected) - len(successful_seeds)) / len(expected),
-        )
-        for field, column in (
-            ("mean_ndcg_at_10", "ndcg_at_10"),
-            ("mean_validation_loss", "validation_loss"),
-            ("mean_training_objective", "training_objective"),
-            ("mean_elapsed_seconds", "elapsed_seconds"),
-            ("mean_gradient_work", "gradient_work"),
-            ("mean_hessian_triplet_work", "hessian_triplet_work"),
-            ("mean_hvp_triplet_work", "hvp_triplet_work"),
-            ("mean_hessian_evaluations", "hessian_evaluations"),
-            ("mean_hessian_vector_products", "hessian_vector_products"),
-        ):
-            summary[field] = float(np.mean([float(row[column]) for row in successful])) if complete else ""
-        summary["std_ndcg_at_10"] = (
-            float(np.std([float(row["ndcg_at_10"]) for row in successful], ddof=0))
-            if complete and len(successful) > 1 else ""
-        )
-        summary["boundary_flags"] = "{}"
-        summaries.append(summary)
-    for summary in summaries:
-        same_search = [
-            json.loads(other["hyperparameters"]) for other in summaries
-            if other["context_id"] == summary["context_id"]
-            and other["stage"] == summary["stage"] and other["solver"] == summary["solver"]
-        ]
-        summary["boundary_flags"] = _json(
-            boundary_flags(json.loads(summary["hyperparameters"]), same_search)
-        )
-    return summaries
+def config(solver, step, iterations, qwb_step=None, qwb_iterations=None):
+    s = {'learning_rate' if solver == 'gd' else 'alpha_0': step,
+         'max_iterations': iterations, 'tolerance': 1e-5}
+    if solver != 'gd': s.update(c=1e-4, beta=.5, max_backtracks=50)
+    q = dict(s)
+    if qwb_step is not None: q['learning_rate' if solver == 'gd' else 'alpha_0'] = qwb_step
+    if qwb_iterations is not None: q['max_iterations'] = qwb_iterations
+    if solver == 'newton': q.update(cg_tolerance=1e-3, max_cg_iterations=50)
+    return {'solver': solver, 'p': s, 'qwb': q}
 
 
-def select_best(summaries: list[dict], context_id: str, stage: str, solver: str) -> dict | None:
-    """Rank complete configurations by validation NDCG, then validation loss."""
-    eligible = [
-        row for row in summaries if row["context_id"] == context_id
-        and row["stage"] == stage and row["solver"] == solver and row["mean_ndcg_at_10"] != ""
-    ]
-    return max(eligible, key=lambda row: (
-        float(row["mean_ndcg_at_10"]), -float(row["mean_validation_loss"]),
-        row["configuration_id"],
-    )) if eligible else None
+def identity(c):
+    return hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()[:20]
 
 
-def _ranges(values: list[str], solver: str) -> dict[str, list]:
-    result = {}
-    for spec in values:
-        key, separator, raw = spec.partition("=")
-        if not separator or (key not in GRIDS[solver] and not (
-            solver == "newton" and key == "max_cg_iterations"
-        )):
-            raise ValueError(f"Invalid range {spec!r} for {solver}")
-        convert = int if key in ("max_iterations", "max_cg_iterations") else float
-        parsed = [convert(value) for value in raw.split(",")]
-        if not parsed or any(not np.isfinite(value) or value <= 0 for value in parsed):
-            raise ValueError(f"Range values must be finite and positive: {spec}")
-        if key == "cg_tolerance" and any(value >= 1 for value in parsed):
-            raise ValueError("CG tolerance must be less than 1")
-        result[key] = parsed
-    return result
-
-
-def _settings(solver: str, parameters: dict, max_cg_iterations: int) -> tuple[dict, dict]:
-    p = dict(parameters)
-    qwb = dict(parameters)
-    if solver == "armijo":
-        p.update(c=1e-4, beta=0.5)
-        qwb.update(c=1e-4, beta=0.5)
-    elif solver == "newton":
-        p.pop("cg_tolerance")
-        p.pop("max_cg_iterations", None)
-        qwb.setdefault("max_cg_iterations", max_cg_iterations)
-    return p, qwb
-
-
-def _write_best(output: Path, best: dict, context: dict, max_cg_iterations: int) -> None:
-    parameters = json.loads(best["hyperparameters"])
-    p_settings, qwb_settings = _settings(best["solver"], parameters, max_cg_iterations)
-    extensions = {}
-    for key, boundary in json.loads(best["boundary_flags"]).items():
-        value = parameters[key]
-        proposal = value / 2 if boundary == "minimum" else value * 2
-        if key in ("max_iterations", "max_cg_iterations"):
-            proposal = max(1, int(proposal))
-        if proposal != value and (key != "cg_tolerance" or proposal < 1):
-            extensions[key] = proposal
-    content = {
-        **best, "hyperparameters": parameters, "p_settings": p_settings,
-        "qwb_settings": qwb_settings, "settings": context, "suggested_extensions": extensions,
-        "provisional": set(context["seeds"]) != set(SEEDS),
-    }
-    path = output / "best_configuration.json"
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(content, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--solver", choices=FACTORIES, default="armijo")
-    parser.add_argument("--stage", choices=("coarse", "refined", "sensitivity"), default="coarse")
-    parser.add_argument("--data", type=Path, default=Path("data"))
-    parser.add_argument("--output", type=Path, default=Path("results") / "bcd")
-    parser.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
-    parser.add_argument("--lambda-f", type=float, default=0.01)
-    parser.add_argument("--lambda-w", type=float, default=0.01)
-    parser.add_argument("--max-full-gradients", type=int, default=None)
-    parser.add_argument("--max-gradient-work", type=int)
-    parser.add_argument("--max-sweeps", type=int, default=200)
-    parser.add_argument("--work-interval", type=int, default=None)
-    parser.add_argument("--max-cg-iterations", type=int, default=50)
-    parser.add_argument("--range", action="append", default=[], metavar="KEY=V1,V2")
-    parser.add_argument("--smoke", action="store_true")
-    args = parser.parse_args(argv)
-    args.data = args.data.resolve()
-    args.output = args.output.resolve()
-    if len(set(args.seeds)) != len(args.seeds):
-        parser.error("Seeds must be unique")
-    if args.max_full_gradients is not None and args.max_gradient_work is not None:
-        parser.error("Specify only one gradient budget")
-    if args.max_sweeps < 1 or args.max_cg_iterations < 1:
-        parser.error("Sweep and CG limits must be positive")
-    try:
-        overrides = _ranges(args.range, args.solver)
-    except ValueError as error:
-        parser.error(str(error))
-    data = load_data(args.data)
-    triplet_count = len(data.train_triplets)
-    if not triplet_count:
-        parser.error("Training triplets are empty")
-    full_gradients = args.max_full_gradients if args.max_full_gradients is not None else (
-        3 if args.smoke else 200
-    )
-    budget = args.max_gradient_work if args.max_gradient_work is not None else full_gradients * triplet_count
-    interval = args.work_interval if args.work_interval is not None else triplet_count
-    if budget < 1 or interval < 1:
-        parser.error("Budget and checkpoint interval must be positive")
-    objective = PairwiseObjective(
-        HybridMatrixFactorization(data.Z, data.q_index), args.lambda_f, args.lambda_w,
-    )
-    seeds = [616] if args.smoke else args.seeds
-    context = {
-        "data": _data_hash(args.data, data), "seeds": seeds, "lambda_f": args.lambda_f,
-        "lambda_w": args.lambda_w, "max_gradient_work": budget, "max_sweeps": args.max_sweeps,
-        "work_interval": interval, "max_cg_iterations": args.max_cg_iterations,
-        "code_hash": _code_hash(), "python": platform.python_version(), "numpy": np.__version__,
-    }
-    context_id = _hash(context)
-    rows_path = args.output / "tuning_results.csv"
-    summary_path = args.output / "configuration_summary.csv"
-    rows = _read_csv(rows_path)
-    summaries = summarize(rows)
-    if args.stage == "coarse":
-        grid = {**GRIDS[args.solver], **overrides}
-        configurations = grid_configurations(grid)
-    else:
-        previous = "coarse" if args.stage == "refined" else "refined"
-        best = select_best(summaries, context_id, previous, args.solver)
-        if best is None and args.stage == "sensitivity":
-            best = select_best(summaries, context_id, "coarse", args.solver)
-        if best is None:
-            parser.error(f"No complete prior search for {args.solver} and current experiment settings")
-        best_parameters = json.loads(best["hyperparameters"])
-        if args.stage == "refined":
-            configurations = grid_configurations({**refined_grid(args.solver, best_parameters), **overrides})
-        else:
-            configurations = sensitivity_configurations(args.solver, best_parameters)
-            for key, values in overrides.items():
-                configurations.extend({**best_parameters, key: value} for value in values)
-            configurations = list({_json(item): item for item in configurations}.values())
-    if args.smoke:
-        configurations = configurations[:1]
-    execution = create_execution(args.output, "tune_bcd", vars(args))
-    for parameters in configurations:
-        configuration_id = _hash({"context": context_id, "solver": args.solver, "parameters": parameters})
-        p_settings, qwb_settings = _settings(args.solver, parameters, args.max_cg_iterations)
-        for seed in seeds:
-            existing = next((row for row in rows if row["configuration_id"] == configuration_id
-                             and int(row["seed"]) == seed and row["status"] == "success"
-                             and Path(row["history_path"]).is_file()
-                             and Path(row["history_path"]).with_suffix(".npz").is_file()), None)
-            if existing is not None:
-                rows = [row for row in rows if not (
-                    row["stage"] == args.stage and row["configuration_id"] == configuration_id
-                    and int(row["seed"]) == seed
-                )]
-                rows.append({**existing, "stage": args.stage})
-                _write_csv(rows_path, RESULT_FIELDS, rows)
-                summaries = summarize(rows)
-                _write_csv(summary_path, SUMMARY_FIELDS, summaries)
-                best = select_best(summaries, context_id, args.stage, args.solver)
-                if best is not None:
-                    _write_best(args.output, best, context, args.max_cg_iterations)
-                files = ["tuning_results.csv", "configuration_summary.csv"]
-                if best is not None:
-                    files.append("best_configuration.json")
-                copy_outputs(args.output, execution, files)
+class MonitoredBCD(BlockCoordinateDescent):
+    """Stop at accepted block boundaries, without changing the shared runner."""
+    def train(self, objective, initial, triplets, shuffle_rng):
+        self.reason = 'safety_max_sweeps'
+        best = -math.inf
+        best_work = 0
+        next_work = N
+        history = []
+        monitoring = 0.0
+        self.extra_monitoring_seconds = 0.0
+        self.extra_monitoring_calls = 0
+        for state in super().train(objective, initial, triplets, shuffle_rng):
+            yield state
+            work = objective.gradient_work
+            if not getattr(state, 'accepted', True) or work < next_work:
                 continue
-            optimizer = FACTORIES[args.solver](
-                max_sweeps=args.max_sweeps, p_settings=p_settings, qwb_settings=qwb_settings,
-            )
-            row = {field: "" for field in RESULT_FIELDS}
-            attempt_id = uuid4().hex
-            row.update(
-                context_id=context_id, configuration_id=configuration_id, attempt_id=attempt_id,
-                stage=args.stage,
-                solver=args.solver, seed=seed, seeds=_json(seeds), hyperparameters=_json(parameters),
-                p_settings=_json(p_settings), qwb_settings=_json(qwb_settings),
-                lambda_f=args.lambda_f, lambda_w=args.lambda_w, max_gradient_work=budget,
-                max_sweeps=args.max_sweeps, work_interval=interval,
-            )
-            try:
-                result = run(optimizer, objective, data, seed=seed, work_interval=interval,
-                             max_gradient_work=budget)
-                history_dir = args.output / "histories"
-                stem = f"{configuration_id}-{attempt_id}"
-                save_run(history_dir, stem, seed, optimizer, result, context)
-                row["history_path"] = str(history_dir / f"{stem}-{seed}.json")
-                row["failure"] = result.failure or (
-                    "No eligible validation checkpoint" if result.selected is None else ""
-                )
-                row["status"] = "failed" if row["failure"] else "success"
-                for field in (
-                    "gradient_work", "gradient_evaluations", "data_passes", "function_evaluations",
-                    "total_function_evaluations",
-                    "hessian_evaluations", "hessian_vector_products", "hessian_triplet_work",
-                    "hvp_triplet_work", "completed_sweeps", "accepted_block_updates", "elapsed_seconds",
-                    "stopping_reason",
-                ):
-                    row[field] = getattr(result, field)
-                row["block_history"] = _json(result.block_history)
-                row["attempted_block_updates"] = len(result.block_history)
-                row["rejected_block_updates"] = sum(not entry["accepted"] for entry in result.block_history)
-                if result.selected is not None:
-                    selected = result.selected
-                    row.update(
-                        selected_checkpoint=result.checkpoints.index(selected),
-                        train_loss=selected.train_loss, penalty=selected.penalty,
-                        training_objective=selected.train_loss + selected.penalty,
-                        validation_loss=selected.validation_loss,
-                        ndcg_at_10=selected.validation.ndcg_at_10,
-                        selected_gradient_work=selected.gradient_work,
-                    )
-            except (FloatingPointError, ValueError, TypeError, np.linalg.LinAlgError) as error:
-                logging.exception("Run failed: %s seed %s", configuration_id, seed)
-                row.update(status="failed", failure=f"{type(error).__name__}: {error}")
-            _append_attempt(args.output / "attempts.jsonl", row)
-            rows = [old for old in rows if not (
-                old["stage"] == args.stage and old["configuration_id"] == configuration_id
-                and int(old["seed"]) == seed
-            )]
-            rows.append(row)
-            _write_csv(rows_path, RESULT_FIELDS, rows)
-            summaries = summarize(rows)
-            _write_csv(summary_path, SUMMARY_FIELDS, summaries)
-            best = select_best(summaries, context_id, args.stage, args.solver)
-            if best is not None:
-                _write_best(args.output, best, context, args.max_cg_iterations)
-            files = ["tuning_results.csv", "configuration_summary.csv"]
-            if best is not None:
-                files.append("best_configuration.json")
-            copy_outputs(args.output, execution, files)
-            print(f"{configuration_id} seed={seed} {row['status']}", flush=True)
-    print(f"Execution results: {execution}", flush=True)
-    return 0 if select_best(summarize(rows), context_id, args.stage, args.solver) else 1
+            start = perf_counter()
+            p = state.params
+            loss = self.raw.data_loss(p, triplets) + self.raw.penalty(p)
+            score = evaluate(self.data, 'ordinary', 'validation',
+                             lambda u, ids: self.raw.model.scores(p, u, ids)).ndcg_at_10
+            monitoring += perf_counter() - start
+            self.extra_monitoring_seconds = monitoring
+            self.extra_monitoring_calls += 1
+            if not np.isfinite([loss, score]).all():
+                raise FloatingPointError('Nonfinite stopping diagnostic')
+            if score > best:
+                best, best_work = score, work
+            history.append((work, loss))
+            next_work = (work // N + 1) * N
+            if work >= self.minimum * N:
+                if work - best_work >= self.patience * N:
+                    self.reason = 'validation_patience'; return
+                window = self.stabilization_window * N
+                old = [v for w, v in history if w <= work - window]
+                if old and abs(loss-old[-1])/max(1e-12, abs(old[-1])) <= self.stabilization_tolerance and work-best_work >= window:
+                    self.reason = 'objective_stabilization'; return
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def execute(data, c, seed, lf, lw, args, directory):
+    raw = PairwiseObjective(HybridMatrixFactorization(data.Z, data.q_index), lf, lw)
+    opt = MonitoredBCD(p_optimizer=SOLVERS[c['solver']], qwb_optimizer=SOLVERS[c['solver']],
+                       max_sweeps=args.max_sweeps, p_optimizer_settings=dict(c['p']),
+                       qwb_optimizer_settings=dict(c['qwb']))
+    opt.raw, opt.data = raw, data
+    opt.minimum, opt.patience = args.minimum, args.patience
+    opt.stabilization_window = args.stabilization_window
+    opt.stabilization_tolerance = args.stabilization_tolerance
+    start = perf_counter()
+    r = run(opt, raw, data, seed=seed, work_interval=N)
+    row = {'id': identity(c), 'solver': c['solver'], 'seed': seed,
+           'lambda_f': lf, 'lambda_w': lw, 'success': r.failure is None and r.selected is not None,
+           'failure': r.failure, 'stopping_reason': opt.reason if r.failure is None else 'failure',
+           'total_gradient_work': r.gradient_work, 'elapsed_seconds': perf_counter()-start,
+           'training_seconds': max(0, r.training_seconds-getattr(opt,'extra_monitoring_seconds',0)),
+           'extra_monitoring_seconds': getattr(opt,'extra_monitoring_seconds',0),
+           'extra_monitoring_calls': getattr(opt,'extra_monitoring_calls',0)}
+    for key in ('gradient_evaluations','function_evaluations','hessian_evaluations','hessian_vector_products','hessian_triplet_work','hvp_triplet_work','completed_sweeps','accepted_block_updates'):
+        row[key] = getattr(r,key,None)
+    directory.mkdir(parents=True, exist_ok=True)
+    history = []
+    for cp in r.checkpoints:
+        d = asdict(cp); v = d.pop('validation'); d.update(v)
+        d['objective'] = d['train_loss'] + d['penalty']; history.append(d)
+    table(directory/'checkpoints.csv', history)
+    dump(directory/'block_history.json', getattr(r,'block_history',[]))
+    dump(directory/'diagnostics.json', r.diagnostics)
+    if row['success']:
+        cp = r.selected
+        row.update(ndcg=cp.validation.ndcg_at_10, recall=cp.validation.recall_at_10,
+                   validation_loss=cp.validation_loss, train_loss=cp.train_loss,
+                   objective=cp.train_loss+cp.penalty, selected_work=cp.gradient_work,
+                   selected_training_seconds=cp.training_seconds, selected_elapsed_seconds=cp.elapsed_seconds)
+        np.savez(directory/'selected_parameters.npz', **vars(r.selected_params))
+    dump(directory/'result.json', row)
+    return row
+
+
+def summarize(records, configs):
+    out = []
+    for cid,c in configs.items():
+        rows = [r for r in records if r['id']==cid]
+        valid = len(rows)==3 and {r['seed'] for r in rows}==set(SEEDS) and all(r['success'] for r in rows)
+        d = {'id':cid,'solver':c['solver'],'eligible':valid,'runs':len(rows),
+             'failures':sum(not r['success'] for r in rows),'settings':json.dumps(c,sort_keys=True)}
+        if valid:
+            for key in ('ndcg','recall','validation_loss','selected_work','selected_training_seconds','selected_elapsed_seconds'):
+                d['mean_'+key]=float(np.mean([r[key] for r in rows]))
+                d['std_'+key]=float(np.std([r[key] for r in rows],ddof=1))
+        out.append(d)
+    return sorted(out,key=lambda r:(not r['eligible'],-r.get('mean_ndcg',0),r.get('mean_validation_loss',math.inf),r['id']))
+
+
+def modified(c, block, key, value):
+    d = json.loads(json.dumps(c))
+    d[block][key] = value
+    return d
+
+
+def neighbors(c):
+    key = 'learning_rate' if c['solver'] == 'gd' else 'alpha_0'
+    step, m = c['p'][key], c['p']['max_iterations']
+    for value in [step/2, step/math.sqrt(2), step*math.sqrt(2), step*2]:
+        if c['solver'] == 'newton' and value > 1: continue
+        d = modified(c, 'p', key, value)
+        d['qwb'][key] = value
+        yield d
+    for value in sorted({max(1,m-2), max(1,m-1), m+1, m+2}):
+        d = modified(c, 'p', 'max_iterations', value)
+        d['qwb']['max_iterations'] = value
+        yield d
+
+
+def asymmetric(c):
+    key = 'learning_rate' if c['solver'] == 'gd' else 'alpha_0'
+    for block in ('p', 'qwb'):
+        for factor in (.25,.5,2,4):
+            value = c[block][key]*factor
+            if c['solver'] == 'newton' and value > 1: continue
+            yield modified(c, block, key, value)
+        m = c[block]['max_iterations']
+        for value in sorted({1,max(1,m//2),m*2,m*3}):
+            yield modified(c, block, 'max_iterations', value)
+
+
+def sensitivity(c):
+    spaces = {'tolerance':[1e-7,1e-6,1e-5,1e-4,1e-3],
+              'c':[1e-4,1e-3,1e-2], 'beta':[.25,.5,.75],
+              'max_backtracks':[20,50,100],
+              'cg_tolerance':[1e-2,1e-3,1e-4,1e-5],
+              'max_cg_iterations':[10,25,50,100]}
+    for key, values in spaces.items():
+        for value in values:
+            d = json.loads(json.dumps(c))
+            for block in ('p','qwb'):
+                if key in d[block]: d[block][key] = value
+            if d != c: yield d
+    for block in ('p','qwb'):
+        for value in (1e-7,1e-5,1e-3):
+            yield modified(c, block, 'tolerance', value)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--data',type=Path,default=Path('data'))
+    p.add_argument('--output',type=Path,default=Path('results/bcd_tuning_v2'))
+    p.add_argument('--regularization',type=Path,default=Path('results/regularization/extended_grid_analysis/provisional_best_pair.json'))
+    p.add_argument('--lambda-f',type=float); p.add_argument('--lambda-w',type=float)
+    p.add_argument('--solver',choices=['all',*SOLVERS],default='all')
+    p.add_argument('--stage',choices=['all','coarse'],default='all')
+    p.add_argument('--resume',action='store_true'); p.add_argument('--smoke-test',action='store_true')
+    p.add_argument('--minimum',type=int,default=50); p.add_argument('--patience',type=int,default=50)
+    p.add_argument('--max-sweeps',type=int,default=1000)
+    p.add_argument('--stabilization-window',type=int,default=20)
+    p.add_argument('--stabilization-tolerance',type=float,default=1e-6)
+    args=p.parse_args()
+    if args.stabilization_window < 1 or not math.isfinite(args.stabilization_tolerance) or args.stabilization_tolerance <= 0:
+        p.error('Invalid stabilization settings')
+    if args.smoke_test:
+        args.max_sweeps=2; args.minimum=1; args.patience=1
+        if args.output==Path('results/bcd_tuning_v2'): args.output=Path('results/bcd_smoke_v2')
+    if min(args.minimum,args.patience,args.max_sweeps)<1: p.error('Stopping settings must be positive')
+    provisional=args.lambda_f is not None or args.lambda_w is not None or args.smoke_test
+    if args.lambda_f is not None or args.lambda_w is not None:
+        if args.lambda_f is None or args.lambda_w is None: p.error('Supply both penalties')
+        lf,lw=args.lambda_f,args.lambda_w
+    else:
+        pair=json.loads(args.regularization.read_text())
+        provisional = pair.get('provisional') is not False or args.smoke_test
+        lf,lw=pair['lambda_f'],pair['lambda_w']
+    if not all(math.isfinite(v) and v>0 for v in (lf,lw)): p.error('Penalties must be positive and finite')
+    print(f'Regularization: lambda_f={lf}, lambda_w={lw}, provisional={provisional}', flush=True)
+    data=load_data(args.data,include_test=False)
+    if len(data.train_triplets)!=N: raise ValueError('Unexpected training size')
+    out=args.output; out.mkdir(parents=True,exist_ok=True)
+    manifest={'search_version':2,'stabilization_window':args.stabilization_window,'stabilization_tolerance':args.stabilization_tolerance,'lambda_f':lf,'lambda_w':lw,'provisional':provisional,'seeds':SEEDS,'minimum':args.minimum,'patience':args.patience,'max_sweeps':args.max_sweeps,'monitoring_interval':N,'solver':args.solver,'stage':args.stage,'smoke':args.smoke_test,'spaces':SPACES,'data_hashes':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(args.data.iterdir()) if f.is_file() and 'test' not in f.name.lower()}}
+    path=out/'search_configuration.json'
+    if any(out.iterdir()):
+        if not args.resume or not path.exists() or json.loads(path.read_text())!=json.loads(json.dumps(manifest)): raise ValueError('Output exists; resume requires identical settings')
+    dump(path,manifest)
+    records=[]; configs={}; decisions=[]
+    solvers=list(SOLVERS) if args.solver=='all' else [args.solver]
+    def stage(name,candidates):
+        ids=[]
+        for c in candidates:
+            cid=identity(c)
+            if cid in configs: continue
+            configs[cid]=c; ids.append(cid)
+            dump(out/'histories'/cid/'configuration.json',c)
+            for seed in SEEDS:
+                directory=out/'histories'/cid/str(seed); result=directory/'result.json'
+                print(name,cid,c['solver'],seed,flush=True)
+                r=json.loads(result.read_text()) if result.exists() else execute(data,c,seed,lf,lw,args,directory)
+                records.append(r); table(out/'all_runs.csv',records)
+            table(out/'configuration_summary.csv',summarize(records,configs))
+        decisions.append({'stage':name,'new_configurations':ids}); dump(out/'search_history.json',decisions)
+    def winners():
+        ranked=summarize(records,configs)
+        return [configs[next(r['id'] for r in ranked if r['eligible'] and r['solver']==s)] for s in solvers if any(r['eligible'] and r['solver']==s for r in ranked)]
+    stage('coarse', [config(s,100 if s!='newton' else 1,1) for s in solvers] if args.smoke_test else [config(s,a,b) for s in solvers for a,b in itertools.product(*SPACES[s])])
+    if args.stage=='all' and not args.smoke_test:
+        stage('refined',[d for c in winners() for d in neighbors(c)])
+        for round_no in range(2):
+            candidates=[]
+            for c in winners():
+                s=c['solver']; key='learning_rate' if s=='gd' else 'alpha_0'; a=c['p'][key]; m=c['p']['max_iterations']
+                tested=[d for d in configs.values() if d['solver']==s]; steps=[d['p'][key] for d in tested]; ms=[d['p']['max_iterations'] for d in tested]
+                if a==min(steps): candidates.append(config(s,a/2,m))
+                if a==max(steps) and s!='newton': candidates.append(config(s,a*2,m))
+                if m==max(ms): candidates.append(config(s,a,m*2))
+            stage(f'boundary_{round_no+1}',candidates)
+        stage('asymmetric',[d for c in winners() for d in asymmetric(c)])
+        stage('sensitivity',[d for c in winners() for d in sensitivity(c)])
+        stage('asymmetric_refinement',[d for c in winners() for d in asymmetric(c)])
+    ranked=summarize(records,configs); table(out/'configuration_summary.csv',ranked)
+    eligible=[r for r in ranked if r['eligible']]
+    table(out/'tuning_cost.csv',[{'solver':s,'runs':sum(r['solver']==s for r in records),'gradient_work':sum(r['total_gradient_work'] for r in records if r['solver']==s),'elapsed_seconds':sum(r['elapsed_seconds'] for r in records if r['solver']==s)} for s in solvers])
+    if not eligible: raise RuntimeError('No stable three-seed configuration; inspect all_runs.csv')
+    best=eligible[0]; cid=best['id']; dump(out/'best_configuration.json',{'provisional':provisional or args.stage!='all' or args.solver!='all','configuration':configs[cid],'summary':best})
+    for seed in SEEDS:
+        dest=out/'selected_models'/f'seed_{seed}.npz'; dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(out/'histories'/cid/str(seed)/'selected_parameters.npz',dest)
+    plots=out/'plots'; plots.mkdir(exist_ok=True)
+    for x in ('mean_selected_work','mean_selected_training_seconds'):
+        fig,ax=plt.subplots()
+        for s in solvers:
+            rows=[r for r in eligible if r['solver']==s]
+            if rows: ax.scatter([r[x] for r in rows],[r['mean_ndcg'] for r in rows],label=s)
+        ax.set(xlabel=x,ylabel='Mean validation NDCG@10'); ax.legend(); fig.tight_layout(); fig.savefig(plots/f'{x}.png',dpi=200); plt.close(fig)
+    print('Best:',json.dumps(best,indent=2))
+
+if __name__=='__main__': main()

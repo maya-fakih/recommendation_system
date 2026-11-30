@@ -47,10 +47,21 @@ class CountedObjective:
         """Return the wrapped objective for optimizer-specific derivatives."""
         return self._objective
 
-    def loss(self, params: Parameters, triplets: np.ndarray) -> float:
+    def loss(
+        self,
+        params: Parameters,
+        triplets: np.ndarray,
+    ) -> float:
+
+        self.function_evaluations += 1
+
         loss = self._objective.loss(params, triplets)
+
         if not np.isfinite(loss):
-            raise FloatingPointError("Non-finite objective loss")
+            raise FloatingPointError(
+                "Non-finite objective loss"
+            )
+
         return loss
 
     def loss_and_grad(self, params: Parameters, triplets: np.ndarray) -> tuple[float, Parameters]:

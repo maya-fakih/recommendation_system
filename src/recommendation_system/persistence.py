@@ -1,14 +1,42 @@
 """Persist experiment histories and selected parameters."""
 
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 from shutil import copy2
+import sys
 from uuid import uuid4
 
 import numpy as np
+
+
+class _Tee:
+    def __init__(self, terminal, output):
+        self.terminal = terminal
+        self.output = output
+
+    def write(self, text):
+        self.terminal.write(text)
+        self.output.write(text)
+
+    def flush(self):
+        self.terminal.flush()
+        self.output.flush()
+
+
+@contextmanager
+def save_text_report(directory: Path, prefix: str, *, label: str = "Recommendations"):
+    """Write printed output to the terminal and a unique UTF-8 report."""
+    directory.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    output_path = directory / f"{prefix}_{timestamp}_{uuid4().hex}.txt"
+    with output_path.open("x", encoding="utf-8") as output:
+        with redirect_stdout(_Tee(sys.stdout, output)):
+            yield
+    print(f"\n{label} saved to: {output_path}")
 
 
 def create_execution(directory: Path, command: str, arguments: dict) -> Path:

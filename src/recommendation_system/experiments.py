@@ -10,7 +10,7 @@ from .data import Dataset
 from .evaluation import RankingMetrics, evaluate
 from .model import Parameters
 from .objective import PairwiseObjective
-from .optimizer import CountedObjective, GradientBudgetExceeded, Optimizer
+from .optimizer import CountedObjective, GradientBudgetExceeded, Optimizer, TrainingState
 
 
 SEEDS = (616, 617, 618)
@@ -85,7 +85,7 @@ def run(
     work_interval: int,
     max_gradient_work: int | None = None,
 ) -> RunResult:
-    """Monitor the first accepted state at or after each work threshold."""
+    """Record the initial model and monitor accepted states at work thresholds."""
     if work_interval < 1:
         raise ValueError("Expected a positive gradient-work interval")
     start = perf_counter()
@@ -98,9 +98,51 @@ def run(
     next_work = work_interval
     monitoring_seconds = 0.0
     failure = None
+    budget_exhausted = False
     completed_sweeps = accepted_block_updates = None
 
+    def record_checkpoint(state: TrainingState, *, initial_state: bool = False) -> None:
+        nonlocal monitoring_seconds, selected, selected_params
+        checkpoint_start = perf_counter()
+        params = state.params
+        if any(not np.isfinite(array).all() for array in vars(params).values()):
+            raise FloatingPointError("Non-finite accepted parameters")
+        train_loss = objective.data_loss(params, data.train_triplets)
+        validation_loss = objective.data_loss(params, data.validation_triplets)
+        penalty = objective.penalty(params)
+        if not np.isfinite([train_loss, validation_loss, penalty]).all():
+            raise FloatingPointError("Non-finite checkpoint loss")
+        metrics = evaluate(
+            data, "ordinary", "validation",
+            lambda user, ids: objective.model.scores(params, user, ids),
+        )
+        snapshot = Checkpoint(
+            counted.gradient_work, state.updates, state.data_passes,
+            checkpoint_start - start,
+            0.0 if initial_state else checkpoint_start - start - monitoring_seconds,
+            train_loss, validation_loss, penalty, metrics,
+            function_evaluations=counted.function_evaluations,
+            hessian_evaluations=counted.hessian_evaluations,
+            hessian_vector_products=counted.hessian_vector_products,
+            hessian_triplet_work=counted.hessian_triplet_work,
+            hvp_triplet_work=counted.hvp_triplet_work,
+            completed_sweeps=state.completed_sweeps,
+            accepted_block_updates=state.accepted_block_updates,
+            gradient_evaluations=counted.gradient_evaluations,
+            total_function_evaluations=(
+                counted.function_evaluations + counted.gradient_evaluations
+            ),
+        )
+        checkpoints.append(snapshot)
+        if not initial_state and (
+            selected is None or snapshot.validation.ndcg_at_10 > selected.validation.ndcg_at_10
+        ):
+            # Optimizers may reuse parameter arrays after yielding a state.
+            selected, selected_params = snapshot, deepcopy(params)
+        monitoring_seconds += perf_counter() - checkpoint_start
+
     try:
+        record_checkpoint(TrainingState(initial, 0, data_passes=0.0), initial_state=True)
         for state in optimizer.train(counted, initial, data.train_triplets, shuffle_rng):
             params = state.params
             if any(not np.isfinite(array).all() for array in vars(params).values()):
@@ -121,44 +163,14 @@ def run(
             # Probes consume work, but only accepted states are eligible for checkpoints.
             if not state.accepted or counted.gradient_work < next_work:
                 continue
-            checkpoint_start = perf_counter()
-            train_loss = objective.data_loss(params, data.train_triplets)
-            validation_loss = objective.data_loss(params, data.validation_triplets)
-            penalty = objective.penalty(params)
-            if not np.isfinite([train_loss, validation_loss, penalty]).all():
-                raise FloatingPointError("Non-finite checkpoint loss")
-            metrics = evaluate(
-                data, "ordinary", "validation",
-                lambda user, ids: objective.model.scores(params, user, ids),
-            )
-            snapshot = Checkpoint(
-                counted.gradient_work, state.updates, state.data_passes,
-                checkpoint_start - start, checkpoint_start - start - monitoring_seconds,
-                train_loss, validation_loss, penalty, metrics,
-                function_evaluations=counted.function_evaluations,
-                hessian_evaluations=counted.hessian_evaluations,
-                hessian_vector_products=counted.hessian_vector_products,
-                hessian_triplet_work=counted.hessian_triplet_work,
-                hvp_triplet_work=counted.hvp_triplet_work,
-                completed_sweeps=completed_sweeps,
-                accepted_block_updates=accepted_block_updates,
-                gradient_evaluations=counted.gradient_evaluations,
-                total_function_evaluations=(
-                    counted.function_evaluations + counted.gradient_evaluations
-                ),
-            )
-            checkpoints.append(snapshot)
-            if selected is None or metrics.ndcg_at_10 > selected.validation.ndcg_at_10:
-                # Optimizers may reuse parameter arrays after yielding a state.
-                selected, selected_params = snapshot, deepcopy(params)
-            monitoring_seconds += perf_counter() - checkpoint_start
+            record_checkpoint(state)
             next_work = (counted.gradient_work // work_interval + 1) * work_interval
     except FloatingPointError as error:
         failure = str(error)
     except (ValueError, np.linalg.LinAlgError) as error:
         failure = f"{type(error).__name__}: {error}"
-    except GradientBudgetExceeded as error:
-        failure = str(error)
+    except GradientBudgetExceeded:
+        budget_exhausted = True
     elapsed = perf_counter() - start
     return RunResult(
         checkpoints, selected if failure is None else None,
@@ -179,9 +191,20 @@ def run(
         total_function_evaluations=counted.function_evaluations + counted.gradient_evaluations,
         block_history=block_history,
         stopping_reason=(
-            "failure" if failure is not None else
-            "gradient_budget" if block_history and block_history[-1]["stopping_reason"] == "gradient_budget"
-            else "max_sweeps" if completed_sweeps is not None else "completed"
+            "failure"
+            if failure is not None
+
+            else "gradient_budget"
+            if budget_exhausted or (
+                block_history
+                and block_history[-1]["stopping_reason"]
+                == "gradient_budget"
+            )
+
+            else "max_sweeps"
+            if completed_sweeps is not None
+
+            else "completed"
         ),
     )
 

@@ -64,8 +64,17 @@ def armijo_backtracking(
         )
 
         # Evaluate the candidate objective
+        if not np.isfinite(x_trial).all():
+            alpha *= beta
+            continue
+
         function_evaluations += 1
-        trial_loss = loss_function(x_trial)
+
+        try:
+            trial_loss = loss_function(x_trial)
+        except FloatingPointError:
+            alpha *= beta
+            continue
 
         # Armijo sufficient-decrease condition
         armijo_bound = (
